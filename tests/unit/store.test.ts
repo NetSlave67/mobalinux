@@ -116,6 +116,20 @@ describe('Store', () => {
     });
   });
 
+  it('deletes several sessions and their password flags at once', () => {
+    const s = make();
+    const [a, b, c] = ['a', 'b', 'c'].map((name) =>
+      s.saveSession({ name, protocol: 'ssh', host: 'h' }),
+    );
+    s.setHasPassword(a.id, true);
+    s.setHasPassword(c.id, true);
+    s.deleteSessions([a.id, b.id, 'unknown']);
+    const again = make();
+    expect(again.config().sessions.map((x) => x.name)).toEqual(['c']);
+    expect(again.hasPassword(a.id)).toBe(false);
+    expect(again.hasPassword(c.id)).toBe(true);
+  });
+
   it('ungroups sessions when their group is deleted', () => {
     const s = make();
     const g = s.saveGroup({ name: 'g' });

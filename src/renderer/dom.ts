@@ -16,7 +16,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 ): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
-    if (k.startsWith('data-')) el.setAttribute(k, String(v));
+    if (k.startsWith('data-') || k.startsWith('aria-')) el.setAttribute(k, String(v));
     else (el as unknown as Record<string, unknown>)[k] = v;
   }
   el.append(...children);

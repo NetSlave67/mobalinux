@@ -8,6 +8,7 @@ import { addTab, tabs } from './tabs';
 import { createFilePanel } from './files';
 import { listenForPrompts } from './prompts';
 import { onAppearance, terminalTheme } from './appearance';
+import { icon, PROTOCOL_LABELS } from './icons';
 import { loadSettings, openSettings } from './settings';
 
 let config: Config = { groups: [], sessions: [], vpns: [] };
@@ -281,20 +282,180 @@ function vpnName(id?: string): string | undefined {
   return config.vpns.find((v) => v.id === id)?.name;
 }
 
+/* Groups the user folded away, remembered across restarts. */
+const UNGROUPED = '__ungrouped__';
+const COLLAPSED_KEY = 'moba.collapsedGroups';
+const collapsedGroups = new Set<string>(
+  (() => {
+    try {
+      return JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]') as string[];
+    } catch {
+      return [];
+    }
+  })(),
+);
+
+function setGroupCollapsed(ids: string[], collapse: boolean): void {
+  for (const id of ids) {
+    if (collapse) collapsedGroups.add(id);
+    else collapsedGroups.delete(id);
+  }
+  localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsedGroups]));
+  renderTree();
+}
+
+/* Multi-select for batch delete: the Select button, Ctrl+click or Shift+click. */
+let selecting = false;
+const selected = new Set<string>();
+let anchor: string | undefined;
+/** Sessions in on-screen order, for Shift+click ranges. */
+let visibleOrder: string[] = [];
+
+function setSelecting(on: boolean): void {
+  selecting = on;
+  if (!on) selected.clear();
+  renderTree();
+}
+
+function toggleSelected(ids: string[], on?: boolean): void {
+  const add = on ?? ids.some((id) => !selected.has(id));
+  for (const id of ids) {
+    if (add) selected.add(id);
+    else selected.delete(id);
+  }
+  selecting = true;
+  renderTree();
+}
+
+function selectRange(to: string): void {
+  const a = visibleOrder.indexOf(anchor ?? to);
+  const b = visibleOrder.indexOf(to);
+  if (a < 0 || b < 0) return toggleSelected([to]);
+  toggleSelected(visibleOrder.slice(Math.min(a, b), Math.max(a, b) + 1), true);
+}
+
+function deleteSelected(): void {
+  const doomed = config.sessions.filter((s) => selected.has(s.id));
+  if (!doomed.length) return;
+  const names = doomed.map((s) => `  ${s.name}`);
+  const list =
+    names.length > 12 ? [...names.slice(0, 10), `  …and ${names.length - 10} more`] : names;
+  const what = doomed.length === 1 ? '1 session' : `${doomed.length} sessions`;
+  if (!confirm(`Delete ${what}?\n\n${list.join('\n')}\n\nSaved passwords are removed too.`)) return;
+  void guard(async () => {
+    await moba.deleteSessions(doomed.map((s) => s.id));
+    selected.clear();
+    selecting = false;
+    await refresh();
+    toast(`Deleted ${what}`);
+  });
+}
+
+function checkbox(state: boolean | 'some', onChange: () => void, label: string): HTMLInputElement {
+  const box = h('input', { type: 'checkbox', className: 'pick', title: label });
+  box.setAttribute('aria-label', label);
+  box.checked = state === true;
+  box.indeterminate = state === 'some';
+  box.onclick = (e) => e.stopPropagation();
+  box.onchange = onChange;
+  return box;
+}
+
 function sessionRow(s: Session): HTMLElement {
+  const label = PROTOCOL_LABELS[s.protocol];
+  const proto = h('span', { className: `proto ${s.protocol}`, title: label });
+  proto.append(icon(s.protocol));
   const row = h(
     'div',
-    { className: 'session row', tabIndex: 0, title: s.host ?? s.url ?? '', 'data-session': s.id },
-    h('span', { className: `tag ${s.protocol}`, textContent: s.protocol }),
+    {
+      className: `session row${selected.has(s.id) ? ' selected' : ''}`,
+      tabIndex: 0,
+      title: `${label} · ${s.host ?? s.url ?? ''}`,
+      'data-session': s.id,
+      'data-protocol': s.protocol,
+    },
+    ...(selecting
+      ? [checkbox(selected.has(s.id), () => toggleSelected([s.id]), `Select ${s.name}`)]
+      : []),
+    proto,
     h('span', { className: 'name', textContent: s.name }),
     actions(
       ['✎', 'Edit', () => editSession(s.id)],
       ['×', 'Delete', () => confirmDelete(s.name, () => moba.deleteSession(s.id))],
     ),
   );
-  row.ondblclick = () => void open(s);
-  row.onkeydown = (e) => e.key === 'Enter' && void open(s);
+  row.onclick = (e) => {
+    if (e.shiftKey && selecting) selectRange(s.id);
+    else if (e.ctrlKey || e.metaKey || selecting) toggleSelected([s.id]);
+    else return;
+    anchor = e.shiftKey ? anchor : s.id;
+  };
+  row.ondblclick = (e) => {
+    if (!selecting && !e.ctrlKey && !e.shiftKey) void open(s);
+  };
+  row.onkeydown = (e) => {
+    if (e.key === 'Enter' && !selecting) void open(s);
+    if (e.key === ' ' && selecting) {
+      e.preventDefault();
+      toggleSelected([s.id]);
+    }
+  };
   return row;
+}
+
+function groupNode(
+  id: string,
+  title: string,
+  sessions: Session[],
+  forceOpen: boolean,
+  buttons: [string, string, () => void][],
+): HTMLElement {
+  const open = forceOpen || !collapsedGroups.has(id);
+  const ids = sessions.map((s) => s.id);
+  const picked = ids.filter((x) => selected.has(x)).length;
+  const chevron = h('span', { className: `chevron${open ? ' open' : ''}` });
+  chevron.append(icon('chevron', 12));
+  const head = h(
+    'div',
+    {
+      className: 'row group-head',
+      tabIndex: 0,
+      title: open ? 'Click to collapse' : 'Click to expand',
+      'aria-expanded': String(open),
+    },
+    chevron,
+    ...(selecting && ids.length
+      ? [
+          checkbox(
+            picked === ids.length ? true : picked ? 'some' : false,
+            () => toggleSelected(ids, picked !== ids.length),
+            `Select all in ${title}`,
+          ),
+        ]
+      : []),
+    h('span', { className: 'name', textContent: title }),
+    h('span', { className: 'count', textContent: String(sessions.length) }),
+    actions(...buttons),
+  );
+  const toggle = (): void => {
+    if (!forceOpen) setGroupCollapsed([id], open);
+  };
+  head.onclick = toggle;
+  head.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      toggle();
+    }
+    if (e.key === 'ArrowLeft' && open) toggle();
+    if (e.key === 'ArrowRight' && !open) toggle();
+  };
+  if (open) visibleOrder.push(...ids);
+  return h(
+    'div',
+    { className: `group${open ? '' : ' collapsed'}`, 'data-group': id },
+    head,
+    ...(open ? sessions.map(sessionRow) : []),
+  );
 }
 
 function renderTree(): void {
@@ -307,36 +468,63 @@ function renderTree(): void {
       .filter((s) => s.groupId === id && match(s))
       .sort((a, b) => a.name.localeCompare(b.name));
 
-  const nodes = groups.map((g) => {
+  for (const id of [...selected])
+    if (!config.sessions.some((s) => s.id === id)) selected.delete(id);
+  visibleOrder = [];
+  const nodes: HTMLElement[] = [];
+  for (const g of groups) {
+    const sessions = inGroup(g.id);
+    if (q && !sessions.length) continue; // filtering: only groups with matches
     const vpn = vpnName(g.vpnId);
-    return h(
-      'div',
-      { className: 'group', 'data-group': g.id },
-      h(
-        'div',
-        { className: 'row' },
-        h('span', { className: 'name', textContent: g.name + (vpn ? ` · ${vpn}` : '') }),
-        actions(
-          ['+', 'Add session', () => editSession(undefined, g.id)],
-          ['✎', 'Edit', () => editGroup(g.id)],
-          ['×', 'Delete', () => confirmDelete(`group ${g.name}`, () => moba.deleteGroup(g.id))],
-        ),
-      ),
-      ...inGroup(g.id).map(sessionRow),
-    );
-  });
-  const loose = inGroup(undefined);
-  if (loose.length) {
     nodes.push(
-      h(
-        'div',
-        { className: 'group' },
-        h('div', { className: 'row' }, h('span', { className: 'name', textContent: 'Ungrouped' })),
-        ...loose.map(sessionRow),
-      ),
+      groupNode(g.id, g.name + (vpn ? ` · ${vpn}` : ''), sessions, !!q, [
+        ['+', 'Add session', () => editSession(undefined, g.id)],
+        ['✎', 'Edit', () => editGroup(g.id)],
+        ['×', 'Delete', () => confirmDelete(`group ${g.name}`, () => moba.deleteGroup(g.id))],
+      ]),
     );
   }
+  const loose = inGroup(undefined);
+  if (loose.length) nodes.push(groupNode(UNGROUPED, 'Ungrouped', loose, !!q, []));
   $('#tree').replaceChildren(...nodes);
+  renderTreeBar();
+}
+
+function renderTreeBar(): void {
+  const allGroups = [...config.groups.map((g) => g.id), UNGROUPED];
+  const anyOpen = allGroups.some((id) => !collapsedGroups.has(id));
+  const toggleGroups = $<HTMLButtonElement>('#toggle-groups');
+  toggleGroups.title = anyOpen ? 'Collapse all groups' : 'Expand all groups';
+  toggleGroups.replaceChildren(icon(anyOpen ? 'collapse' : 'expand', 15));
+  toggleGroups.onclick = () => setGroupCollapsed(allGroups, anyOpen);
+
+  const selectBtn = $<HTMLButtonElement>('#select-mode');
+  selectBtn.replaceChildren(icon('select', 15));
+  selectBtn.classList.toggle('active', selecting);
+  selectBtn.title = selecting ? 'Stop selecting' : 'Select sessions';
+  selectBtn.onclick = () => setSelecting(!selecting);
+
+  const bar = $('#selection');
+  bar.hidden = !selecting;
+  if (!selecting) return;
+  const all = h('button', { type: 'button', textContent: 'All' });
+  all.title = 'Select every visible session';
+  all.onclick = () => toggleSelected(visibleOrder, true);
+  const del = h('button', {
+    type: 'button',
+    className: 'primary danger',
+    textContent: 'Delete',
+    disabled: !selected.size,
+  });
+  del.onclick = deleteSelected;
+  const done = h('button', { type: 'button', textContent: 'Done' });
+  done.onclick = () => setSelecting(false);
+  bar.replaceChildren(
+    h('span', { className: 'count', textContent: `${selected.size} selected` }),
+    all,
+    del,
+    done,
+  );
 }
 
 function renderVpns(): void {
@@ -589,6 +777,10 @@ $('#add-vpn').onclick = () => editVpn();
 $('#settings').onclick = () => openSettings();
 listenForPrompts();
 $('#filter').oninput = renderTree;
+$('#tree').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && selecting) setSelecting(false);
+  if (e.key === 'Delete' && selected.size) deleteSelected();
+});
 moba.onVpnStatus((s) => {
   vpnState.set(s.id, s);
   if (s.state === 'error' && s.error) toast(`VPN: ${s.error}`, true);

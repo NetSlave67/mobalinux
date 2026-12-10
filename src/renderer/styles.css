@@ -139,8 +139,35 @@ button.icon {
   letter-spacing: 0.05em;
 }
 
-#filter {
+.tree-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
   margin: 0 10px 8px;
+}
+
+.tree-bar button.icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+}
+
+.tree-bar button.icon:hover,
+.tree-bar button.icon.active {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tree-bar button.icon.active {
+  color: var(--accent);
+}
+
+#filter {
+  flex: 1;
+  min-width: 0;
+  margin-right: 4px;
   padding: 4px 8px;
   background: var(--bg);
   border: 1px solid var(--line);
@@ -164,9 +191,112 @@ button.icon {
   padding: 0 0 8px;
 }
 
-.group > .row {
+.group > .group-head {
   font-weight: 600;
   color: var(--muted);
+}
+
+/* The group's buttons replace its count on hover, so counts line up. */
+.group-head .actions {
+  display: none;
+}
+
+.group-head:hover .actions,
+.group-head:focus .actions {
+  display: inline-flex;
+}
+
+.group-head:hover .count,
+.group-head:focus .count {
+  display: none;
+}
+
+#tree {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.group-head {
+  cursor: pointer;
+  padding-left: 6px;
+}
+
+.group-head .chevron {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  transition: transform 0.12s;
+}
+
+.group-head .chevron.open {
+  transform: rotate(90deg);
+}
+
+.group-head .count {
+  font-size: 11px;
+  font-weight: 400;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--line);
+}
+
+.group.collapsed > .group-head .name {
+  color: var(--text);
+}
+
+.proto {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+}
+
+.proto.ssh {
+  color: var(--ok);
+}
+
+.proto.telnet {
+  color: var(--magenta);
+}
+
+.proto.rdp {
+  color: var(--accent);
+}
+
+.proto.web {
+  color: var(--warn);
+}
+
+.session.row.selected {
+  background: var(--selection);
+}
+
+input.pick {
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+#selection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+}
+
+#selection[hidden] {
+  display: none;
+}
+
+#selection .count {
+  margin-right: auto;
+  color: var(--muted);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .row {
@@ -179,7 +309,7 @@ button.icon {
 }
 
 .session.row {
-  padding-left: 22px;
+  padding-left: 26px;
 }
 
 .row:hover,
@@ -211,18 +341,6 @@ button.icon {
   border-radius: 3px;
   background: var(--line);
   color: var(--muted);
-}
-
-.tag.ssh {
-  color: var(--ok);
-}
-
-.tag.rdp {
-  color: var(--accent);
-}
-
-.tag.web {
-  color: var(--warn);
 }
 
 .dot {
@@ -784,8 +902,4 @@ button.primary.danger {
   display: flex;
   gap: 8px;
   margin-top: 8px;
-}
-
-.tag.telnet {
-  color: var(--magenta);
 }

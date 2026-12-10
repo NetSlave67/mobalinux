@@ -103,8 +103,14 @@ export class Store {
   }
 
   deleteSession(id: string): void {
-    this.data.sessions = this.data.sessions.filter((s) => s.id !== id);
-    this.data.passwords = this.data.passwords.filter((x) => x !== id);
+    this.deleteSessions([id]);
+  }
+
+  /** Deletes several sessions in one write. Unknown ids are ignored. */
+  deleteSessions(ids: string[]): void {
+    const gone = new Set(ids);
+    this.data.sessions = this.data.sessions.filter((s) => !gone.has(s.id));
+    this.data.passwords = this.data.passwords.filter((x) => !gone.has(x));
     this.persist();
   }
 

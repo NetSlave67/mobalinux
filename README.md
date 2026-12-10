@@ -24,7 +24,11 @@ inside the app.
   whole app, terminals and editor. JetBrains Mono and Hack are built in; any monospace
   font you have installed (Nerd Fonts too) can be picked, with a size and the option to
   use it for the whole interface.
-- **Groups**: one group per site or customer. A group can be bound to a VPN.
+- **Groups**: one group per site or customer, bound to a VPN if needed. Each session shows
+  a symbol for its service (SSH, Telnet, RDP, Web). Click a group to fold it away; the
+  app remembers, and filtering opens everything that matches. **Select** (or Ctrl+click,
+  Shift+click for a range) picks several sessions to delete at once, saved passwords
+  included.
 - **App-scoped VPNs**: WireGuard and OpenVPN tunnels that only MobaLinux uses. Your
   system routes, DNS and other apps are never touched.
 

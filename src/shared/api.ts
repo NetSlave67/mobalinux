@@ -38,6 +38,8 @@ export interface MobaApi {
   deleteGroup(id: string): Promise<void>;
   saveSession(s: Input<Session>, password?: string | null): Promise<Session>;
   deleteSession(id: string): Promise<void>;
+  /** Deletes several sessions and their saved passwords. */
+  deleteSessions(ids: string[]): Promise<void>;
   saveVpn(v: Input<VpnProfile>): Promise<VpnProfile>;
   deleteVpn(id: string): Promise<void>;
   pickFile(title: string): Promise<string | undefined>;

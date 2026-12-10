@@ -35,8 +35,13 @@
           </svg>
         </button>
       </header>
-      <input id="filter" type="search" placeholder="Filter sessions" />
+      <div class="tree-bar">
+        <input id="filter" type="search" placeholder="Filter sessions" />
+        <button id="toggle-groups" class="icon" type="button"></button>
+        <button id="select-mode" class="icon" type="button" title="Select sessions"></button>
+      </div>
       <nav id="tree"></nav>
+      <div id="selection" hidden></div>
       <section id="vpn-panel">
         <header>
           <span>VPNs</span>

@@ -132,6 +132,12 @@ function registerIpc(): void {
     if (store.hasPassword(id)) await secrets.delete(id);
     store.deleteSession(id);
   });
+  handle('session:deleteMany', async (ids: string[]) => {
+    if (!Array.isArray(ids)) throw new Error('Expected a list of sessions');
+    // Remove saved passwords first; a keyring hiccup should not leave orphaned secrets.
+    for (const id of ids) if (store.hasPassword(id)) await secrets.delete(id);
+    store.deleteSessions(ids);
+  });
   handle('vpn:save', (v: Parameters<Store['saveVpn']>[0]) => store.saveVpn(v));
   handle('vpn:delete', async (id: string) => {
     await vpn.down(id);

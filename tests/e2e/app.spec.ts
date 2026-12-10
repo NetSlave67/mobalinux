@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -20,6 +21,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import https from 'node:https';
 import { execFileSync } from 'node:child_process';
+import type { MobaApi } from '../../src/shared/api';
 import { startSshServer, type TestSshServer } from '../helpers/ssh-server';
 import { startTelnetDevice } from '../helpers/telnet-server';
 
@@ -124,6 +126,110 @@ test('creates, edits, filters and deletes sessions in groups', async () => {
   await page.locator('.session', { hasText: 'intranet' }).hover();
   await page.locator('.session', { hasText: 'intranet' }).getByTitle('Delete').click();
   await expect(page.locator('.session')).toHaveCount(1);
+});
+
+test.describe('sidebar', () => {
+  /** Adds sessions straight through the API to keep these tests quick. */
+  async function seed(): Promise<void> {
+    await page.evaluate(async () => {
+      const m = (window as unknown as { moba: MobaApi }).moba;
+      const core = await m.saveGroup({ name: 'Core' });
+      const lab = await m.saveGroup({ name: 'Lab' });
+      const ssh = (name: string, groupId?: string) =>
+        m.saveSession({ name, protocol: 'ssh', host: '10.0.0.1', groupId });
+      await ssh('core-1', core.id);
+      await ssh('core-2', core.id);
+      await m.saveSession(
+        { name: 'core-3', protocol: 'rdp', host: '10.0.0.3', groupId: core.id },
+        'pw',
+      );
+      await m.saveSession({
+        name: 'core-web',
+        protocol: 'web',
+        url: 'https://10.0.0.4',
+        groupId: core.id,
+      });
+      await ssh('lab-1', lab.id);
+      await ssh('laptop');
+    });
+    await page.reload();
+    await page.waitForSelector('#tree .group');
+  }
+  const head = (name: string) => page.locator('.group-head', { hasText: name });
+  const row = (name: string) => page.locator('.session', { hasText: name });
+
+  test('shows a symbol per service', async () => {
+    await seed();
+    await expect(row('core-1').locator('.proto.ssh svg')).toBeVisible();
+    await expect(row('core-3').locator('.proto')).toHaveAttribute('title', 'RDP');
+    await expect(row('core-web').locator('.proto')).toHaveAttribute('title', 'Web');
+    await expect(head('Core').locator('.count')).toHaveText('4');
+  });
+
+  test('collapses groups, remembers it, and opens them while filtering', async () => {
+    await seed();
+    await head('Core').click();
+    await expect(head('Core')).toHaveAttribute('aria-expanded', 'false');
+    await expect(row('core-1')).toHaveCount(0);
+    await expect(row('lab-1')).toBeVisible();
+
+    await app.close();
+    await launch();
+    await expect(head('Core')).toHaveAttribute('aria-expanded', 'false');
+    await expect(row('core-1')).toHaveCount(0);
+
+    await page.fill('#filter', 'core-2');
+    await expect(row('core-2')).toBeVisible();
+    await expect(page.locator('.group-head')).toHaveCount(1); // groups without matches hide
+    await page.fill('#filter', '');
+    await expect(row('core-2')).toHaveCount(0);
+
+    // Some groups are open, so the button collapses everything first, then expands.
+    await page.getByTitle('Collapse all groups').click();
+    await expect(page.locator('.session')).toHaveCount(0);
+    await page.getByTitle('Expand all groups').click();
+    await expect(page.locator('.session')).toHaveCount(6);
+  });
+
+  test('deletes several sessions at once, with their saved passwords', async () => {
+    await seed();
+    const secret = () =>
+      readdirSync(dataDir).filter((f) => f.startsWith('secret-') && f !== 'secret-tool').length;
+    expect(secret()).toBe(1);
+
+    // Ctrl+click starts selecting; Shift+click selects a range.
+    await row('core-1').click({ modifiers: ['Control'] });
+    await expect(page.locator('#selection')).toContainText('1 selected');
+    await row('core-3').click({ modifiers: ['Shift'] });
+    await expect(page.locator('#selection')).toContainText('3 selected');
+    await expect(head('Core').locator('input.pick')).toHaveJSProperty('indeterminate', true);
+    // A group's checkbox selects all of it.
+    await head('Lab').locator('input.pick').check();
+    await expect(page.locator('#selection')).toContainText('4 selected');
+
+    let message = '';
+    page.once('dialog', (d) => ((message = d.message()), d.accept()));
+    await page.locator('#selection').getByRole('button', { name: 'Delete' }).click();
+    await expect(page.locator('#toast')).toContainText('Deleted 4 sessions');
+    expect(message).toContain('core-2');
+    expect(message).toContain('lab-1');
+    await expect(page.locator('.session')).toHaveText([/core-web/, /laptop/]);
+    await expect(page.locator('#selection')).toBeHidden();
+    expect(secret()).toBe(0);
+  });
+
+  test('Select mode can be cancelled without deleting', async () => {
+    await seed();
+    await page.getByTitle('Select sessions').click();
+    await row('laptop').click();
+    await page.locator('#selection').getByRole('button', { name: 'All' }).click();
+    await expect(page.locator('#selection')).toContainText('6 selected');
+    page.once('dialog', (d) => d.dismiss());
+    await page.locator('#selection').getByRole('button', { name: 'Delete' }).click();
+    await page.locator('#selection').getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('.pick')).toHaveCount(0);
+    await expect(page.locator('.session')).toHaveCount(6);
+  });
 });
 
 test('shows validation errors in the form', async () => {
@@ -552,7 +658,14 @@ test('logs in to a Telnet device automatically', async () => {
       username: 'admin',
       password: 'tel-pw',
     });
-    await expect(page.locator('.session', { hasText: 'switch' })).toContainText(/telnet/i);
+    await expect(page.locator('.session', { hasText: 'switch' })).toHaveAttribute(
+      'data-protocol',
+      'telnet',
+    );
+    await expect(page.locator('.session', { hasText: 'switch' }).locator('.proto')).toHaveAttribute(
+      'title',
+      'Telnet',
+    );
     await page.locator('.session', { hasText: 'switch' }).dblclick();
     const term = page.locator('.view.active .xterm-rows');
     await expect(term).toContainText('Welcome');

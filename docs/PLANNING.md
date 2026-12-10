@@ -60,6 +60,12 @@ Out of scope: X server, serial, macros, plugins, Windows/macOS.
 - [x] Themes from Omarchy's built-in palettes, light and dark, with live preview
 - [x] Bundled JetBrains Mono and Hack, installed monospace fonts, size, interface font
 
+### M1.8: Sidebar (done)
+
+- [x] Service symbols per session
+- [x] Collapsible groups (remembered), collapse/expand all, filter opens matches
+- [x] Multi-select (Select mode, Ctrl+click, Shift+click, group checkbox) and batch delete
+
 ### M2: Daily-driver polish
 
 - [ ] Verify OpenVPN namespace end to end on Ubuntu 24.04, Debian 12, Arch (CI job with a test OpenVPN server in a container)
