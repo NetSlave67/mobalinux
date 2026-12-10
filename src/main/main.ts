@@ -1,0 +1,453 @@
+import { app, BrowserWindow, dialog, ipcMain, session as electronSession } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { basename } from 'node:path';
+import { homedir } from 'node:os';
+import { shell as desktop } from 'electron';
+import type { Progress, RemoteFs } from './sftp';
+import { SshTabs } from './ssh-tabs';
+import { ExternalEdits } from './external-edit';
+import { Log } from './log';
+import { TelnetConnection } from './telnet';
+import { detectEditors, launchEditor } from './editors';
+import { installedMonoFonts } from './fonts';
+import { which } from './vpn/process';
+import type { Settings } from '../shared/types';
+import { findFreerdp, launchRdp, rdpArgs } from './rdp';
+import { Store } from './store';
+import { Secrets } from './secrets';
+import { validateSession } from '../shared/validate';
+import { VpnManager } from './vpn/manager';
+import { createWireguardLauncher } from './vpn/wireguard';
+import { createOpenvpnLauncher } from './vpn/openvpn';
+
+if (process.env.MOBALINUX_DATA_DIR) app.setPath('userData', process.env.MOBALINUX_DATA_DIR);
+
+// Chromium refuses some ports to stop web pages attacking other services. Device admin
+// pages do run on a few of them (10080 especially), so allow the unprivileged ones.
+app.commandLine.appendSwitch(
+  'explicitly-allowed-ports',
+  '1719,1720,1723,2049,3659,4045,4190,5060,5061,6000,6566,6665,6666,6667,6668,6669,6679,6697,10080',
+);
+
+const DIRECT = 'persist:direct';
+/** Unroutable proxy: a VPN partition whose tunnel is down fails closed instead of going direct. */
+const BLACKHOLE = 'socks5://127.0.0.1:9';
+const vpnPartition = (vpnId: string): string => `persist:vpn-${vpnId}`;
+
+const secrets = new Secrets(process.env.MOBALINUX_SECRET_TOOL);
+
+const binDirs = [join(process.resourcesPath, 'bin'), join(app.getAppPath(), 'vendor/bin')];
+const vpn = new VpnManager({
+  wireguard: createWireguardLauncher(binDirs),
+  openvpn: createOpenvpnLauncher({
+    nodePath: process.execPath,
+    socksScript: join(__dirname, 'socks-server.cjs').replace('app.asar', 'app.asar.unpacked'),
+    binDirs,
+  }),
+});
+
+let store: Store;
+let win: BrowserWindow | undefined;
+let log: Log;
+let sshTabs: SshTabs;
+
+/** Opens a local file in the editor chosen in settings, or the desktop default. */
+async function openInEditor(path: string): Promise<string> {
+  const command = store.settings().editorCommand;
+  if (!command) return desktop.openPath(path);
+  try {
+    await launchEditor(command, path);
+    return '';
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
+/** Questions for the user, answered by the window (certificates, website logins). */
+const pendingPrompts = new Map<number, (answer: unknown) => void>();
+let promptSeq = 0;
+function askUser<T>(request: Record<string, unknown>): Promise<T | undefined> {
+  if (!win || win.isDestroyed()) return Promise.resolve(undefined);
+  const id = ++promptSeq;
+  return new Promise((resolve) => {
+    pendingPrompts.set(id, (a) => resolve(a as T | undefined));
+    send('prompt', id, request);
+  });
+}
+
+const telnets = new Map<string, TelnetConnection>();
+
+const externalEdits = new ExternalEdits(openInEditor, {
+  uploaded: (tabId, path) => send('sftp:synced', tabId, path),
+  failed: (tabId, path, message) => send('sftp:synced', tabId, path, message),
+});
+
+/** Progress events, at most ~10 per second per tab. */
+function progressReporter(tabId: string): (p: Progress) => void {
+  let last = 0;
+  return (p) => {
+    const now = Date.now();
+    if (p.done < p.total && now - last < 100) return;
+    last = now;
+    send('sftp:progress', tabId, p);
+  };
+}
+
+const partitions = new Set<string>([DIRECT]);
+
+async function savedPassword(sessionId: string): Promise<string | undefined> {
+  return store.hasPassword(sessionId) ? secrets.get(sessionId) : undefined;
+}
+
+async function proxyPortFor(sessionId: string): Promise<number | undefined> {
+  const profile = store.vpnFor(sessionId);
+  return profile ? vpn.up(profile) : undefined;
+}
+
+function send(channel: string, ...args: unknown[]): void {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
+}
+
+function registerIpc(): void {
+  const handle = (channel: string, fn: (...args: never[]) => unknown): void => {
+    ipcMain.handle(channel, (_e, ...args) => fn(...(args as never[])));
+  };
+
+  handle('config:get', () => store.config());
+  handle('group:save', (g: Parameters<Store['saveGroup']>[0]) => store.saveGroup(g));
+  handle('group:delete', (id: string) => store.deleteGroup(id));
+  /** password: undefined keeps the saved one, null removes it. */
+  handle('session:save', async (input: Parameters<Store['saveSession']>[0], pw?: string | null) => {
+    validateSession(input);
+    const id = input.id ?? randomUUID();
+    // Keyring first: if it fails, nothing is saved and the form can simply be resubmitted.
+    if (pw) await secrets.set(id, input.name, pw);
+    if (pw === null) await secrets.delete(id);
+    const saved = store.saveSession({ ...input, id });
+    if (pw !== undefined) store.setHasPassword(id, pw !== null);
+    return saved;
+  });
+  handle('session:delete', async (id: string) => {
+    if (store.hasPassword(id)) await secrets.delete(id);
+    store.deleteSession(id);
+  });
+  handle('vpn:save', (v: Parameters<Store['saveVpn']>[0]) => store.saveVpn(v));
+  handle('vpn:delete', async (id: string) => {
+    await vpn.down(id);
+    store.deleteVpn(id);
+  });
+  handle('file:pick', async (title: string) => {
+    const res = await dialog.showOpenDialog(win!, {
+      title,
+      properties: ['openFile', 'showHiddenFiles'],
+    });
+    return res.canceled ? undefined : res.filePaths[0];
+  });
+
+  handle('vpn:status', () => vpn.status());
+  handle('vpn:up', async (id: string) => void (await vpn.up(store.vpn(id))));
+  handle('vpn:down', (id: string) => vpn.down(id));
+
+  handle(
+    'ssh:open',
+    (sessionId: string, cols: number, rows: number, password?: string, tabId?: string) =>
+      sshTabs.open(sessionId, { cols, rows }, password, tabId),
+  );
+  handle(
+    'telnet:open',
+    async (sessionId: string, cols: number, rows: number, tabId: string = randomUUID()) => {
+      if (telnets.has(tabId)) throw new Error('This tab is already connected');
+      const session = store.session(sessionId);
+      const label = `${session.name} (${session.host}:${session.port ?? 23})`;
+      log.write('telnet', `${label}: connecting`);
+      try {
+        const conn = await TelnetConnection.open(
+          session,
+          {
+            password: await savedPassword(sessionId),
+            proxyPort: await proxyPortFor(sessionId),
+            size: { cols, rows },
+          },
+          {
+            data: (text) => send('ssh:data', tabId, text),
+            close: (reason) => {
+              telnets.delete(tabId);
+              log.write('telnet', `${label}: closed: ${reason}`);
+              send('ssh:exit', tabId, reason);
+            },
+          },
+        );
+        telnets.set(tabId, conn);
+        log.write('telnet', `${label}: connected`);
+        return tabId;
+      } catch (err) {
+        log.write('telnet', `${label}: failed: ${(err as Error).message}`);
+        throw err;
+      }
+    },
+  );
+  // Terminal channels are shared by SSH and Telnet tabs.
+  ipcMain.on('ssh:write', (_e, id: string, data: string) =>
+    telnets.has(id) ? telnets.get(id)!.write(data) : sshTabs.write(id, data),
+  );
+  ipcMain.on('ssh:resize', (_e, id: string, cols: number, rows: number) =>
+    telnets.has(id) ? telnets.get(id)!.resize(cols, rows) : sshTabs.resize(id, cols, rows),
+  );
+  ipcMain.on('ssh:close', (_e, id: string) => {
+    telnets.get(id)?.close();
+    sshTabs.close(id);
+    void externalEdits.stop(id);
+  });
+
+  handle('settings:get', () => store.settings());
+  handle('settings:save', (patch: Partial<Settings>) => store.saveSettings(patch));
+  handle('editors:list', () => detectEditors((cmd) => !!which(cmd)));
+  handle('fonts:list', () => installedMonoFonts());
+  handle('prompt:answer', (id: number, answer: unknown) => {
+    pendingPrompts.get(id)?.(answer);
+    pendingPrompts.delete(id);
+  });
+
+  const remoteFs = (tabId: string): Promise<RemoteFs> => sshTabs.fs(tabId);
+  handle('sftp:home', async (tabId: string) => (await remoteFs(tabId)).home());
+  handle('sftp:list', async (tabId: string, dir: string) => (await remoteFs(tabId)).list(dir));
+  handle('sftp:read', async (tabId: string, path: string) =>
+    (await remoteFs(tabId)).readText(path),
+  );
+  handle('sftp:write', async (tabId: string, path: string, content: string) =>
+    (await remoteFs(tabId)).writeText(path, content),
+  );
+  handle('sftp:newFile', async (tabId: string, dir: string, name: string) =>
+    (await remoteFs(tabId)).createFile(dir, name),
+  );
+  handle('sftp:mkdir', async (tabId: string, dir: string, name: string) =>
+    (await remoteFs(tabId)).mkdir(dir, name),
+  );
+  handle('sftp:rename', async (tabId: string, dir: string, from: string, to: string) =>
+    (await remoteFs(tabId)).rename(dir, from, to),
+  );
+  handle(
+    'sftp:delete',
+    async (tabId: string, dir: string, entry: Parameters<RemoteFs['remove']>[1]) =>
+      (await remoteFs(tabId)).remove(dir, entry),
+  );
+  /** isDir: ask for a target folder instead of a file name. */
+  handle('sftp:download', async (tabId: string, remotePath: string, isDir = false) => {
+    const fs = await remoteFs(tabId);
+    const downloads = app.getPath('downloads') || homedir();
+    let target: string | undefined;
+    if (isDir) {
+      const res = await dialog.showOpenDialog(win!, {
+        title: `Download ${basename(remotePath)} into…`,
+        defaultPath: downloads,
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      if (!res.canceled && res.filePaths[0]) target = join(res.filePaths[0], basename(remotePath));
+    } else {
+      const res = await dialog.showSaveDialog(win!, {
+        defaultPath: join(downloads, basename(remotePath)),
+      });
+      if (!res.canceled) target = res.filePath;
+    }
+    if (!target) return undefined;
+    await fs.download(remotePath, target, progressReporter(tabId));
+    return target;
+  });
+  /** localPaths: files or folders dropped on the panel; omitted opens a picker. */
+  handle(
+    'sftp:upload',
+    async (tabId: string, dir: string, localPaths?: string[], folders = false) => {
+      const fs = await remoteFs(tabId);
+      let paths = localPaths;
+      if (!paths) {
+        const res = await dialog.showOpenDialog(win!, {
+          title: `Upload ${folders ? 'folders' : 'files'} to ${dir}`,
+          properties: [
+            folders ? 'openDirectory' : 'openFile',
+            'multiSelections',
+            'showHiddenFiles',
+          ],
+        });
+        if (res.canceled) return 0;
+        paths = res.filePaths;
+      }
+      for (const p of paths) await fs.upload(p, dir, progressReporter(tabId));
+      return paths.length;
+    },
+  );
+  handle('sftp:openExternal', (tabId: string, remotePath: string) =>
+    externalEdits.edit(tabId, () => remoteFs(tabId), remotePath),
+  );
+
+  handle('rdp:open', async (sessionId: string) => {
+    const bin = findFreerdp();
+    if (!bin)
+      throw new Error(
+        'FreeRDP 3 not found. Install freerdp (Arch) or freerdp3-x11 (Debian/Ubuntu).',
+      );
+    const s = store.session(sessionId);
+    const child = launchRdp(
+      bin,
+      rdpArgs(s, {
+        password: await savedPassword(sessionId),
+        proxyPort: await proxyPortFor(sessionId),
+      }),
+    );
+    let err = '';
+    child.stderr?.on('data', (d) => (err += d));
+    await new Promise<void>((resolve, reject) => {
+      const t = setTimeout(resolve, 1500);
+      child.once('exit', (code) => {
+        clearTimeout(t);
+        if (code) reject(new Error(`FreeRDP exited (${code}): ${err.trim().split('\n').pop()}`));
+        else resolve();
+      });
+    });
+  });
+
+  handle('web:open', async (sessionId: string) => {
+    const s = store.session(sessionId);
+    const profile = store.vpnFor(sessionId);
+    if (!profile) return { partition: DIRECT, url: s.url };
+    const port = await vpn.up(profile);
+    const partition = vpnPartition(profile.id);
+    await electronSession
+      .fromPartition(partition)
+      .setProxy({ proxyRules: `socks5://127.0.0.1:${port}` });
+    partitions.add(partition);
+    return { partition, url: s.url };
+  });
+}
+
+vpn.on('status', (status) => {
+  send('vpn:status', status);
+  if (status.state !== 'up') {
+    void electronSession.fromPartition(vpnPartition(status.id)).setProxy({ proxyRules: BLACKHOLE });
+  }
+});
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 760,
+    minHeight: 480,
+    title: 'MobaLinux',
+    backgroundColor: '#15171c',
+    autoHideMenuBar: true,
+    show: !process.env.MOBALINUX_HIDDEN,
+    webPreferences: {
+      preload: join(__dirname, '../preload/preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      webviewTag: true,
+    },
+  });
+  win.loadFile(join(__dirname, '../renderer/index.html'));
+}
+
+// Devices on a LAN almost always use self-signed certificates. Ask once per certificate,
+// like a browser would, and remember the answer; a changed certificate asks again.
+const certQuestions = new Map<string, Promise<boolean>>();
+app.on('certificate-error', (event, contents, url, error, cert, callback) => {
+  if (contents.getType() !== 'webview') return callback(false);
+  event.preventDefault();
+  const u = new URL(url);
+  const hostPort = `${u.hostname}:${u.port || 443}`;
+  const known = store.trustedCert(hostPort);
+  if (known === cert.fingerprint) return callback(true);
+  const key = `${hostPort} ${cert.fingerprint}`;
+  let question = certQuestions.get(key);
+  if (!question) {
+    question = askUser<boolean>({
+      kind: 'cert',
+      host: hostPort,
+      error,
+      subject: cert.subjectName,
+      issuer: cert.issuerName,
+      validUntil: cert.validExpiry * 1000,
+      fingerprint: cert.fingerprint,
+      changed: known !== undefined,
+    }).then((yes) => {
+      certQuestions.delete(key);
+      if (yes) store.trustCert(hostPort, cert.fingerprint);
+      return !!yes;
+    });
+    certQuestions.set(key, question);
+  }
+  void question.then(callback);
+});
+
+// HTTP basic/digest logins (common on switches, printers, cameras).
+app.on('login', (event, contents, _details, authInfo, callback) => {
+  if (!contents || contents.getType() !== 'webview' || authInfo.isProxy) return;
+  event.preventDefault();
+  void askUser<{ username: string; password: string }>({
+    kind: 'login',
+    host: `${authInfo.host}:${authInfo.port}`,
+    realm: authInfo.realm,
+  }).then((a) => (a ? callback(a.username, a.password) : callback()));
+});
+
+app.on('web-contents-created', (_e, contents) => {
+  contents.on('will-attach-webview', (event, prefs, params) => {
+    delete prefs.preload;
+    prefs.nodeIntegration = false;
+    prefs.contextIsolation = true;
+    prefs.sandbox = true;
+    if (!partitions.has(params.partition)) event.preventDefault();
+  });
+  if (contents.getType() === 'webview') {
+    contents.setWindowOpenHandler(({ url }) => {
+      void contents.loadURL(url);
+      return { action: 'deny' };
+    });
+  } else {
+    contents.on('will-navigate', (e) => e.preventDefault());
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  }
+});
+
+app.whenReady().then(async () => {
+  store = new Store(join(app.getPath('userData'), 'config.json'));
+  log = new Log(join(app.getPath('userData'), 'logs', 'connections.log'));
+  sshTabs = new SshTabs(
+    async (sessionId, password) => {
+      const session = store.session(sessionId);
+      const hostPort = `${session.host}:${session.port ?? 22}`;
+      return {
+        session,
+        opts: {
+          password: password ?? (await savedPassword(sessionId)),
+          proxyPort: await proxyPortFor(sessionId),
+          knownFingerprint: store.hostKey(hostPort),
+          onNewHostKey: (fp) => store.trustHostKey(hostPort, fp),
+        },
+      };
+    },
+    {
+      data: (tabId, text) => send('ssh:data', tabId, text),
+      exit: (tabId, reason) => send('ssh:exit', tabId, reason),
+    },
+    log,
+  );
+  for (const v of store.config().vpns) {
+    await electronSession.fromPartition(vpnPartition(v.id)).setProxy({ proxyRules: BLACKHOLE });
+  }
+  registerIpc();
+  createWindow();
+});
+
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (quitting) return;
+  e.preventDefault();
+  quitting = true;
+  sshTabs?.closeAll();
+  for (const t of telnets.values()) t.close();
+  void externalEdits.stop();
+  void vpn.downAll().finally(() => app.quit());
+});
+app.on('window-all-closed', () => app.quit());

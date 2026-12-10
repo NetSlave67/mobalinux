@@ -1,0 +1,17 @@
+node_modules/
+dist/
+release/
+out/
+coverage/
+test-results/
+playwright-report/
+vendor/bin/*
+!vendor/bin/.gitkeep
+*.log
+*.tmp
+.env
+.env.*
+.DS_Store
+.idea/
+*.ovpn
+*.conf.local

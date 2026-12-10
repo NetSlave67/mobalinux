@@ -1,0 +1,41 @@
+import { PROTOCOLS, type Group, type Session, type VpnProfile } from './types';
+
+export class ValidationError extends Error {}
+
+function fail(message: string): never {
+  throw new ValidationError(message);
+}
+
+const HOST = /^[a-zA-Z0-9.\-:[\]_]+$/;
+
+export function validateGroup(g: Partial<Group>): void {
+  if (!g.name?.trim()) fail('Group name is required');
+}
+
+export function validateSession(s: Partial<Session>): void {
+  if (!s.name?.trim()) fail('Session name is required');
+  if (!PROTOCOLS.includes(s.protocol as Session['protocol'])) {
+    fail(`Unknown protocol: ${String(s.protocol)}`);
+  }
+  if (s.protocol === 'web') {
+    let url: URL;
+    try {
+      url = new URL(s.url ?? '');
+    } catch {
+      fail('A valid URL is required');
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') fail('URL must be http or https');
+    return;
+  }
+  if (!s.host || !HOST.test(s.host)) fail('A valid host is required');
+  if (s.port !== undefined && (!Number.isInteger(s.port) || s.port < 1 || s.port > 65535)) {
+    fail('Port must be between 1 and 65535');
+  }
+  if (s.username && /[\s\n]/.test(s.username)) fail('Username cannot contain whitespace');
+}
+
+export function validateVpn(v: Partial<VpnProfile>): void {
+  if (!v.name?.trim()) fail('VPN name is required');
+  if (v.kind !== 'wireguard' && v.kind !== 'openvpn') fail('VPN type must be WireGuard or OpenVPN');
+  if (!v.configPath?.startsWith('/')) fail('VPN config must be an absolute path');
+}

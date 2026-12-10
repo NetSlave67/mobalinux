@@ -1,0 +1,24 @@
+appId: io.github.netslave67.mobalinux
+productName: MobaLinux
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**
+  - package.json
+asarUnpack:
+  - dist/main/socks-server.cjs
+extraResources:
+  - from: vendor/bin
+    to: bin
+    filter: ['*', '!.gitkeep']
+linux:
+  target: [AppImage, deb, pacman]
+  category: Network
+  synopsis: SSH, RDP and web sessions with app-scoped VPNs
+  maintainer: NetSlave67 <175973474+NetSlave67@users.noreply.github.com>
+  executableName: mobalinux
+  syncDesktopName: true
+  icon: build/icon.png
+deb:
+  recommends: [libsecret-tools, freerdp3-x11, openvpn, slirp4netns, uidmap]

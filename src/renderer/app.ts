@@ -1,0 +1,602 @@
+import '@xterm/xterm/css/xterm.css';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import type { Config, Session, VpnStatus } from '../shared/types';
+import { DEFAULT_PORTS } from '../shared/types';
+import { $, errorText, guard, h, moba, toast } from './dom';
+import { addTab, tabs } from './tabs';
+import { createFilePanel } from './files';
+import { listenForPrompts } from './prompts';
+import { onAppearance, terminalTheme } from './appearance';
+import { loadSettings, openSettings } from './settings';
+
+let config: Config = { groups: [], sessions: [], vpns: [] };
+const vpnState = new Map<string, VpnStatus>();
+
+/* ---------- Forms ---------- */
+
+interface Field {
+  name: string;
+  label: string;
+  type?: 'text' | 'number' | 'password' | 'select' | 'file';
+  options?: [string, string][];
+  /** Only shown when the protocol field has one of these values. */
+  when?: string[];
+  placeholder?: string;
+  half?: boolean;
+}
+
+type Values = Record<string, string>;
+
+function form(
+  title: string,
+  fields: Field[],
+  values: Values,
+  submit: (v: Values) => Promise<void>,
+): void {
+  const dlg = $<HTMLDialogElement>('#dialog');
+  const error = h('p', { className: 'error' });
+  const inputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
+
+  const labels = fields.map((f) => {
+    let input: HTMLInputElement | HTMLSelectElement;
+    let control: HTMLElement;
+    if (f.type === 'select') {
+      input = h(
+        'select',
+        { name: f.name },
+        ...(f.options ?? []).map(([v, t]) => h('option', { value: v }, t)),
+      );
+      control = input;
+    } else {
+      input = h('input', {
+        name: f.name,
+        type: f.type === 'file' ? 'text' : (f.type ?? 'text'),
+        placeholder: f.placeholder ?? '',
+      });
+      control = input;
+      if (f.type === 'file') {
+        const browse = h('button', { type: 'button', textContent: 'Browse' });
+        browse.onclick = async () => {
+          const path = await moba.pickFile(f.label);
+          if (path) input.value = path;
+        };
+        control = h('div', { className: 'file' }, input, browse);
+      }
+    }
+    input.value = values[f.name] ?? input.value;
+    inputs.set(f.name, input);
+    return h(
+      'label',
+      { 'data-when': f.when?.join(' ') ?? '', className: f.half ? 'half' : '' },
+      f.label,
+      control,
+    );
+  });
+
+  const sync = (): void => {
+    const proto = inputs.get('protocol')?.value;
+    for (const l of labels) {
+      const when = l.dataset.when;
+      l.classList.toggle('hidden', !!when && !!proto && !when.split(' ').includes(proto));
+    }
+  };
+  inputs.get('protocol')?.addEventListener('change', sync);
+  sync();
+
+  const cancel = h('button', { type: 'button', textContent: 'Cancel' });
+  cancel.onclick = () => dlg.close();
+  const el = h(
+    'form',
+    { method: 'dialog' },
+    h('h2', { textContent: title }),
+    ...labels,
+    error,
+    h(
+      'div',
+      { className: 'buttons' },
+      cancel,
+      h('button', { className: 'primary', textContent: 'Save' }),
+    ),
+  );
+  el.onsubmit = async (e) => {
+    e.preventDefault();
+    const out: Values = {};
+    for (const [name, input] of inputs) {
+      if (!input.closest('label')?.classList.contains('hidden')) out[name] = input.value.trim();
+    }
+    try {
+      await submit(out);
+      dlg.close();
+      await refresh();
+    } catch (err) {
+      error.textContent = errorText(err);
+    }
+  };
+  dlg.replaceChildren(el);
+  dlg.showModal();
+  inputs.values().next().value?.focus();
+}
+
+const opt = (v?: string): string | undefined => v || undefined;
+const vpnOptions = (none: string): [string, string][] => [
+  ['', none],
+  ...config.vpns.map((v): [string, string] => [v.id, v.name]),
+];
+
+function editGroup(id?: string): void {
+  const g = config.groups.find((x) => x.id === id);
+  form(
+    g ? 'Edit group' : 'New group',
+    [
+      { name: 'name', label: 'Name' },
+      {
+        name: 'vpnId',
+        label: 'Route through VPN',
+        type: 'select',
+        options: vpnOptions('Direct (no VPN)'),
+      },
+    ],
+    { name: g?.name ?? '', vpnId: g?.vpnId ?? '' },
+    async (v) => void (await moba.saveGroup({ id: g?.id, name: v.name, vpnId: opt(v.vpnId) })),
+  );
+}
+
+function editSession(id?: string, groupId?: string): void {
+  const s = config.sessions.find((x) => x.id === id);
+  const remote = ['ssh', 'telnet', 'rdp'];
+  form(
+    s ? 'Edit session' : 'New session',
+    [
+      { name: 'name', label: 'Name' },
+      {
+        name: 'protocol',
+        label: 'Type',
+        type: 'select',
+        options: [
+          ['ssh', 'SSH'],
+          ['telnet', 'Telnet'],
+          ['rdp', 'RDP'],
+          ['web', 'Web'],
+        ],
+      },
+      { name: 'host', label: 'Host', when: remote },
+      {
+        name: 'port',
+        label: 'Port',
+        type: 'number',
+        when: remote,
+        half: true,
+        placeholder: 'default',
+      },
+      { name: 'username', label: 'Username', when: remote, half: true },
+      {
+        name: 'password',
+        label: s?.hasPassword
+          ? 'Password (saved; leave empty to keep, "-" to clear)'
+          : 'Password (Telnet: typed at the login prompt for you)',
+        type: 'password',
+        when: remote,
+      },
+      {
+        name: 'keyPath',
+        label: 'Private key',
+        type: 'file',
+        when: ['ssh'],
+        placeholder: '~/.ssh/id_ed25519',
+      },
+      { name: 'url', label: 'URL', when: ['web'], placeholder: 'https://' },
+      {
+        name: 'groupId',
+        label: 'Group',
+        half: true,
+        type: 'select',
+        options: [['', 'Ungrouped'], ...config.groups.map((g): [string, string] => [g.id, g.name])],
+      },
+      {
+        name: 'vpnId',
+        label: 'VPN',
+        type: 'select',
+        options: vpnOptions('Inherit from group'),
+        half: true,
+      },
+    ],
+    {
+      name: s?.name ?? '',
+      protocol: s?.protocol ?? 'ssh',
+      host: s?.host ?? '',
+      port: s?.port ? String(s.port) : '',
+      username: s?.username ?? '',
+      keyPath: s?.keyPath ?? '',
+      url: s?.url ?? '',
+      groupId: s?.groupId ?? groupId ?? '',
+      vpnId: s?.vpnId ?? '',
+    },
+    async (v) => {
+      const session = {
+        id: s?.id,
+        name: v.name,
+        protocol: v.protocol as Session['protocol'],
+        host: opt(v.host),
+        port: v.port ? Number(v.port) : undefined,
+        username: opt(v.username),
+        keyPath: opt(v.keyPath),
+        url: opt(v.url),
+        groupId: opt(v.groupId),
+        vpnId: opt(v.vpnId),
+      };
+      const password = v.password === '-' ? null : opt(v.password);
+      await moba.saveSession(session, password);
+    },
+  );
+}
+
+function editVpn(id?: string): void {
+  const v = config.vpns.find((x) => x.id === id);
+  form(
+    v ? 'Edit VPN' : 'New VPN',
+    [
+      { name: 'name', label: 'Name' },
+      {
+        name: 'kind',
+        label: 'Type',
+        type: 'select',
+        options: [
+          ['wireguard', 'WireGuard (.conf)'],
+          ['openvpn', 'OpenVPN (.ovpn)'],
+        ],
+      },
+      { name: 'configPath', label: 'Config file', type: 'file' },
+    ],
+    { name: v?.name ?? '', kind: v?.kind ?? 'wireguard', configPath: v?.configPath ?? '' },
+    async (x) =>
+      void (await moba.saveVpn({
+        id: v?.id,
+        name: x.name,
+        kind: x.kind as 'wireguard' | 'openvpn',
+        configPath: x.configPath,
+      })),
+  );
+}
+
+function confirmDelete(what: string, fn: () => Promise<void>): void {
+  if (confirm(`Delete ${what}?`)) void guard(async () => (await fn(), await refresh()));
+}
+
+/* ---------- Sidebar ---------- */
+
+function actions(...buttons: [string, string, () => void][]): HTMLElement {
+  return h(
+    'span',
+    { className: 'actions' },
+    ...buttons.map(([label, title, fn]) => {
+      const b = h('button', { className: 'icon', textContent: label, title });
+      b.onclick = (e) => (e.stopPropagation(), fn());
+      return b;
+    }),
+  );
+}
+
+function vpnName(id?: string): string | undefined {
+  return config.vpns.find((v) => v.id === id)?.name;
+}
+
+function sessionRow(s: Session): HTMLElement {
+  const row = h(
+    'div',
+    { className: 'session row', tabIndex: 0, title: s.host ?? s.url ?? '', 'data-session': s.id },
+    h('span', { className: `tag ${s.protocol}`, textContent: s.protocol }),
+    h('span', { className: 'name', textContent: s.name }),
+    actions(
+      ['✎', 'Edit', () => editSession(s.id)],
+      ['×', 'Delete', () => confirmDelete(s.name, () => moba.deleteSession(s.id))],
+    ),
+  );
+  row.ondblclick = () => void open(s);
+  row.onkeydown = (e) => e.key === 'Enter' && void open(s);
+  return row;
+}
+
+function renderTree(): void {
+  const q = $<HTMLInputElement>('#filter').value.toLowerCase();
+  const match = (s: Session): boolean =>
+    !q || [s.name, s.host, s.url].some((x) => x?.toLowerCase().includes(q));
+  const groups = [...config.groups].sort((a, b) => a.name.localeCompare(b.name));
+  const inGroup = (id?: string): Session[] =>
+    config.sessions
+      .filter((s) => s.groupId === id && match(s))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+  const nodes = groups.map((g) => {
+    const vpn = vpnName(g.vpnId);
+    return h(
+      'div',
+      { className: 'group', 'data-group': g.id },
+      h(
+        'div',
+        { className: 'row' },
+        h('span', { className: 'name', textContent: g.name + (vpn ? ` · ${vpn}` : '') }),
+        actions(
+          ['+', 'Add session', () => editSession(undefined, g.id)],
+          ['✎', 'Edit', () => editGroup(g.id)],
+          ['×', 'Delete', () => confirmDelete(`group ${g.name}`, () => moba.deleteGroup(g.id))],
+        ),
+      ),
+      ...inGroup(g.id).map(sessionRow),
+    );
+  });
+  const loose = inGroup(undefined);
+  if (loose.length) {
+    nodes.push(
+      h(
+        'div',
+        { className: 'group' },
+        h('div', { className: 'row' }, h('span', { className: 'name', textContent: 'Ungrouped' })),
+        ...loose.map(sessionRow),
+      ),
+    );
+  }
+  $('#tree').replaceChildren(...nodes);
+}
+
+function renderVpns(): void {
+  $('#vpns').replaceChildren(
+    ...config.vpns.map((v) => {
+      const state = vpnState.get(v.id)?.state ?? 'down';
+      const toggle = h('button', {
+        textContent: state === 'down' || state === 'error' ? 'Up' : 'Down',
+      });
+      toggle.onclick = () =>
+        void guard(() => (toggle.textContent === 'Up' ? moba.vpnUp(v.id) : moba.vpnDown(v.id)));
+      return h(
+        'li',
+        { className: 'row', title: vpnState.get(v.id)?.error ?? v.configPath, 'data-vpn': v.id },
+        h('span', { className: `dot ${state}` }),
+        h('span', { className: 'name', textContent: v.name }),
+        h('span', { className: 'tag', textContent: v.kind === 'wireguard' ? 'wg' : 'ovpn' }),
+        actions(
+          ['✎', 'Edit', () => editVpn(v.id)],
+          ['×', 'Delete', () => confirmDelete(`VPN ${v.name}`, () => moba.deleteVpn(v.id))],
+        ),
+        toggle,
+      );
+    }),
+  );
+}
+
+async function refresh(): Promise<void> {
+  config = await moba.config();
+  renderTree();
+  renderVpns();
+}
+
+const terminals = new Map<string, Terminal>();
+moba.onSshData((id, data) => terminals.get(id)?.write(data));
+
+/** Reads a line from the terminal without echoing it, like ssh's password prompt. */
+function readSecret(term: Terminal, prompt: string): Promise<string> {
+  term.write(prompt);
+  return new Promise((resolve) => {
+    let value = '';
+    const sub = term.onData((d) => {
+      for (const ch of d) {
+        if (ch === '\r') {
+          sub.dispose();
+          term.write('\r\n');
+          return resolve(value);
+        }
+        if (ch === '\x7f') value = value.slice(0, -1);
+        else if (ch === '\x03') value = '';
+        else if (ch >= ' ') value += ch;
+      }
+    });
+  });
+}
+
+/** Connects, asking for the password in the terminal when none is saved or it is rejected. */
+async function connectSsh(s: Session, term: Terminal, reuseId?: string): Promise<string> {
+  let password: string | undefined;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await moba.sshOpen(s.id, term.cols, term.rows, password, reuseId);
+    } catch (err) {
+      if (!/authentication/i.test(errorText(err)) || attempt === 3) throw err;
+      if (attempt > 0) term.write('Permission denied, please try again.\r\n');
+      const who = `${s.username ? `${s.username}@` : ''}${s.host}`;
+      password = await readSecret(term, `${who}'s password: `);
+    }
+  }
+}
+
+const exitHandlers = new Map<string, (reason: string) => void>();
+moba.onSshExit((id, reason) => exitHandlers.get(id)?.(reason));
+
+/** SSH or Telnet terminal tab. SSH tabs also get the file panel. */
+async function openTerminal(s: Session): Promise<void> {
+  const ssh = s.protocol === 'ssh';
+  const term = new Terminal({ cursorBlink: true });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  const container = h('div', { className: 'term' });
+  const stopStyling = onAppearance((a) => {
+    term.options.theme = terminalTheme(a.palette);
+    term.options.fontFamily = a.fontFamily;
+    term.options.fontSize = a.fontSize;
+    if (container.offsetParent) fit.fit();
+  });
+  const files = ssh ? createFilePanel(`${s.username ? `${s.username}@` : ''}${s.host}`) : undefined;
+  const refit = (): void => void requestAnimationFrame(() => container.offsetParent && fit.fit());
+  if (files) files.onLayout = refit;
+  const layout = h('div', { className: 'ssh-body' }, ...(files ? [files.el] : []), container);
+
+  let tabId: string | undefined;
+  let state: 'connecting' | 'connected' | 'closed' = 'connecting';
+  const observer = new ResizeObserver(refit);
+  const tab = addTab(s.name, layout, {
+    onShow: () => requestAnimationFrame(() => (fit.fit(), term.focus())),
+    onClose: () => {
+      observer.disconnect();
+      stopStyling();
+      if (tabId) {
+        moba.sshClose(tabId);
+        terminals.delete(tabId);
+        exitHandlers.delete(tabId);
+      }
+      term.dispose();
+    },
+  });
+  term.open(container);
+  fit.fit();
+  observer.observe(container);
+
+  term.onData((d) => {
+    if (state === 'connected' && tabId) moba.sshWrite(tabId, d);
+    else if (state === 'closed' && d.includes('\r')) void start();
+  });
+  term.onResize(({ cols, rows }) => tabId && moba.sshResize(tabId, cols, rows));
+
+  const start = async (): Promise<void> => {
+    state = 'connecting';
+    const port = s.port ?? DEFAULT_PORTS[s.protocol];
+    const who = `${s.username ? `${s.username}@` : ''}${s.host}:${port}`;
+    term.write(`\x1b[2m${tabId ? 'Reconnecting' : 'Connecting'} to ${who}…\x1b[0m\r\n`);
+    try {
+      const id = ssh
+        ? await connectSsh(s, term, tabId)
+        : await moba.telnetOpen(s.id, term.cols, term.rows, tabId);
+      if (!tabs.includes(tab)) return moba.sshClose(id);
+      tabId = id;
+      terminals.set(id, term);
+      exitHandlers.set(id, (reason) => {
+        state = 'closed';
+        term.write(`\r\n\x1b[33m[${reason}]\x1b[0m \x1b[2mPress Enter to reconnect.\x1b[0m\r\n`);
+      });
+      state = 'connected';
+      moba.sshResize(id, term.cols, term.rows);
+      term.focus();
+      void files?.connect(id);
+    } catch (err) {
+      state = 'closed';
+      term.write(`\x1b[31m${errorText(err)}\x1b[0m \x1b[2mPress Enter to retry.\x1b[0m\r\n`);
+    }
+  };
+  await start();
+}
+
+async function openWeb(s: Session): Promise<void> {
+  const { partition, url } = await moba.webOpen(s.id);
+  const view = document.createElement('webview');
+  view.setAttribute('partition', partition);
+  view.setAttribute('src', url);
+  const address = h('input', { value: url, spellcheck: false });
+  const btn = (label: string, title: string, fn: () => void): HTMLButtonElement => {
+    const b = h('button', { textContent: label, title });
+    b.onclick = fn;
+    return b;
+  };
+  address.onkeydown = (e) => {
+    if (e.key !== 'Enter') return;
+    const v = address.value.trim();
+    view.loadURL(/^https?:\/\//.test(v) ? v : `https://${v}`);
+  };
+  view.addEventListener('did-navigate', (e) => (address.value = e.url));
+  view.addEventListener('did-navigate-in-page', (e) => (address.value = e.url));
+  const problem = h('div', { className: 'web-error', hidden: true });
+  view.addEventListener('did-start-loading', () => (problem.hidden = true));
+  view.addEventListener('did-fail-load', (e) => {
+    if (e.errorCode === -3 || !e.isMainFrame) return; // -3: aborted by a new navigation
+    showWebError(problem, view, e.validatedURL, e.errorCode, e.errorDescription);
+  });
+  const bar = h(
+    'div',
+    { className: 'web-bar' },
+    btn('‹', 'Back', () => view.canGoBack() && view.goBack()),
+    btn('›', 'Forward', () => view.canGoForward() && view.goForward()),
+    btn('↻', 'Reload', () => view.reload()),
+    address,
+  );
+  const wrap = h(
+    'div',
+    { className: 'view active web' },
+    bar,
+    h('div', { className: 'web-body' }, view, problem),
+  );
+  wrap.style.position = 'static';
+  wrap.style.flex = '1';
+  addTab(s.name, wrap);
+}
+
+const WEB_HINTS: Record<number, string> = {
+  [-102]:
+    'Nothing accepted the connection on that port. Check the port, and http vs https. If the device is only reachable over a VPN, make sure this session or its group uses it.',
+  [-105]: 'The name could not be resolved. Try the IP address instead.',
+  [-109]: 'The address is unreachable from this network. Is the VPN up?',
+  [-118]: 'No answer. The device may be down, or a firewall is dropping the traffic.',
+  [-100]: 'The device closed the connection. Many devices only answer on https (or only on http).',
+  [-101]: 'The connection was reset. Many devices only answer on https (or only on http).',
+  [-107]:
+    'The secure connection failed. This is often http on an https port or the other way round.',
+  [-113]:
+    'This device only offers old TLS versions or ciphers that the built-in browser no longer supports. Try http:// if the device offers it.',
+  [-130]: 'The VPN for this session is not up, so the page was blocked instead of going direct.',
+  [-200]: 'You chose not to trust this certificate.',
+  [-202]: 'You chose not to trust this certificate.',
+};
+
+function showWebError(
+  box: HTMLElement,
+  view: Electron.WebviewTag,
+  url: string,
+  code: number,
+  description: string,
+): void {
+  const other = url.startsWith('https:')
+    ? url.replace(/^https:/, 'http:')
+    : url.replace(/^http:/, 'https:');
+  const retry = h('button', { type: 'button', textContent: 'Try again' });
+  retry.onclick = () => view.loadURL(url);
+  const swap = h('button', {
+    type: 'button',
+    textContent: `Try ${other.split(':')[0]}://`,
+  });
+  swap.onclick = () => view.loadURL(other);
+  box.replaceChildren(
+    h('h2', { textContent: 'This page could not be opened' }),
+    h('code', { textContent: url }),
+    h('p', { textContent: WEB_HINTS[code] ?? 'The built-in browser could not load this page.' }),
+    h('p', { className: 'muted', textContent: `${description} (${code})` }),
+    h('div', { className: 'buttons' }, retry, swap),
+  );
+  box.hidden = false;
+}
+
+async function open(s: Session): Promise<void> {
+  await guard(async () => {
+    if (s.protocol === 'ssh' || s.protocol === 'telnet') await openTerminal(s);
+    else if (s.protocol === 'web') await openWeb(s);
+    else {
+      await moba.rdpOpen(s.id);
+      toast(`${s.name}: RDP window opened`);
+    }
+  });
+}
+
+/* ---------- Boot ---------- */
+
+$('#add-session').onclick = () => editSession();
+$('#add-group').onclick = () => editGroup();
+$('#add-vpn').onclick = () => editVpn();
+$('#settings').onclick = () => openSettings();
+listenForPrompts();
+$('#filter').oninput = renderTree;
+moba.onVpnStatus((s) => {
+  vpnState.set(s.id, s);
+  if (s.state === 'error' && s.error) toast(`VPN: ${s.error}`, true);
+  renderVpns();
+});
+
+void (async () => {
+  await loadSettings();
+  for (const s of await moba.vpnStatus()) vpnState.set(s.id, s);
+  await refresh();
+})();

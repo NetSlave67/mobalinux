@@ -1,0 +1,71 @@
+// In-process SSH server for tests: accepts one password (or any auth when
+// password is undefined) and echoes shell input back, prefixed by a banner.
+import ssh2 from 'ssh2';
+import type { AddressInfo } from 'node:net';
+import { serveSftp } from './sftp-server';
+
+const { Server, utils } = ssh2;
+
+export interface TestSshServer {
+  port: number;
+  hostKey: string;
+  /** Connections currently open. */
+  readonly connections: number;
+  /** Ends every connection from the server side (simulates a drop). */
+  dropAll(): void;
+  /** Ends only connections that opened SFTP. */
+  dropSftp(): void;
+  close(): Promise<void>;
+}
+
+export function startSshServer(
+  opts: { password?: string; banner?: string; sftpRoot?: string } = {},
+): Promise<TestSshServer> {
+  const key = utils.generateKeyPairSync('ed25519');
+  const clients = new Set<ssh2.Connection>();
+  const sftpClients = new Set<ssh2.Connection>();
+  const server = new Server({ hostKeys: [key.private] }, (client) => {
+    clients.add(client);
+    client.on('close', () => (clients.delete(client), sftpClients.delete(client)));
+    client.on('authentication', (ctx) => {
+      if (opts.password === undefined) return ctx.accept();
+      if (ctx.method === 'password' && ctx.password === opts.password) return ctx.accept();
+      ctx.reject(['password']);
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('pty', (ok) => ok());
+        session.on('sftp', (accept, reject) => {
+          if (!opts.sftpRoot) return reject();
+          sftpClients.add(client);
+          serveSftp(accept(), opts.sftpRoot);
+        });
+        session.on('window-change', (ok) => ok?.());
+        session.on('shell', (ok) => {
+          const stream = ok();
+          stream.write(opts.banner ?? 'welcome to test-host\r\n');
+          stream.on('data', (d: Buffer) => {
+            if (d.toString().includes('exit')) return (stream.exit(0), stream.end());
+            stream.write(d);
+          });
+        });
+      });
+    });
+    client.on('error', () => undefined);
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: (server.address() as AddressInfo).port,
+        hostKey: key.public,
+        get connections() {
+          return clients.size;
+        },
+        dropAll: () => clients.forEach((c) => c.end()),
+        dropSftp: () => sftpClients.forEach((c) => c.end()),
+        close: () => new Promise((r) => server.close(() => r())),
+      });
+    });
+  });
+}
