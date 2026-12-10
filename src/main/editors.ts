@@ -106,7 +106,8 @@ export function launchEditor(command: string, file: string, graceMs = 800): Prom
       clearTimeout(timer);
       reject(new Error(err.code === 'ENOENT' ? `"${bin}" was not found` : err.message));
     });
-    child.once('exit', (code) => {
+    // 'close' (not 'exit') so everything the program wrote to stderr has arrived.
+    child.once('close', (code) => {
       if (code === 0 || code === null) return; // GUI editors often hand off and exit 0
       clearTimeout(timer);
       reject(new Error(`${bin} exited with code ${code}${stderr ? `: ${stderr.trim()}` : ''}`));
