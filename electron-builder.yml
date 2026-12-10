@@ -22,3 +22,20 @@ linux:
   icon: build/icon.png
 deb:
   recommends: [libsecret-tools, freerdp3-x11, openvpn, slirp4netns, uidmap]
+# electron-builder's default Arch dependency list is stale (it names http-parser, which Arch
+# dropped). Electron bundles its own ffmpeg, re2 etc., so list only what it really links to.
+pacman:
+  depends:
+    [
+      gtk3,
+      nss,
+      alsa-lib,
+      libxss,
+      libxtst,
+      libnotify,
+      at-spi2-core,
+      libdrm,
+      mesa,
+      xdg-utils,
+      libsecret,
+    ]

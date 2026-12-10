@@ -23,6 +23,15 @@ jobs:
       - run: npm run dist
         env:
           NODE_ENV: production
+      # Install each package on a clean system, so a broken dependency fails the release.
+      - name: Check the Arch package installs
+        run: >-
+          docker run --rm -v "$PWD/release:/r:ro" archlinux:latest
+          sh -c 'pacman -Syu --noconfirm >/dev/null && pacman -U --noconfirm /r/*.pacman && test -x /opt/MobaLinux/mobalinux'
+      - name: Check the Debian/Ubuntu package installs
+        run: >-
+          docker run --rm -v "$PWD/release:/r:ro" ubuntu:24.04
+          sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /r/*.deb >/dev/null && test -x /opt/MobaLinux/mobalinux'
       - uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
