@@ -1,7 +1,7 @@
 {
   "name": "mobalinux",
   "productName": "MobaLinux",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Remote session manager for Linux: SSH, SFTP, Telnet, RDP, web and app-scoped VPNs",
   "license": "MIT",
   "author": "NetSlave67 <175973474+NetSlave67@users.noreply.github.com>",

@@ -166,6 +166,14 @@ test.describe('sidebar', () => {
     await expect(head('Core').locator('.count')).toHaveText('4');
   });
 
+  test('rows keep their height when hover buttons appear', async () => {
+    await seed();
+    const before = (await head('Core').boundingBox())!.height;
+    await head('Core').hover();
+    await expect(head('Core').locator('.actions')).toBeVisible();
+    expect((await head('Core').boundingBox())!.height).toBe(before);
+  });
+
   test('collapses groups, remembers it, and opens them while filtering', async () => {
     await seed();
     await head('Core').click();
@@ -278,6 +286,16 @@ test.describe('connections', () => {
     await expect(page.locator('.view.active .xterm-rows')).toContainText('hello from e2e');
     await page.keyboard.type('typed-text');
     await expect(page.locator('.view.active .xterm-rows')).toContainText('typed-text');
+    // Every terminal row fits inside the visible area: none is cut off at the bottom.
+    const { rows, room } = await page.locator('.view.active .term').evaluate((el) => {
+      const screen = el.querySelector('.xterm-screen')!.getBoundingClientRect();
+      const box = el.getBoundingClientRect();
+      return {
+        rows: screen.bottom,
+        room: box.bottom - parseFloat(getComputedStyle(el).paddingBottom),
+      };
+    });
+    expect(rows).toBeLessThanOrEqual(room + 0.5);
     await page.locator('.tab.active').getByTitle('Close').click();
     await expect(page.locator('#empty')).toBeVisible();
   });

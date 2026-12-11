@@ -303,6 +303,8 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 6px;
+  /* Tall enough for the hover buttons, so rows don't grow when they appear. */
+  min-height: 28px;
   padding: 3px 10px;
   cursor: default;
   user-select: none;
@@ -426,6 +428,9 @@ main {
   min-width: 0;
   overflow: hidden;
   padding: 6px;
+  /* The fit addon reads the computed height as the space for rows; with border-box that
+     includes the padding, and the bottom line ends up half hidden. */
+  box-sizing: content-box;
 }
 
 .web-bar {
