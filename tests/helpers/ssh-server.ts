@@ -18,10 +18,18 @@ export interface TestSshServer {
   close(): Promise<void>;
 }
 
+/** ssh2 now and then generates an Ed25519 key its own parser rejects (~1 in 175): retry. */
+function hostKey(): { private: string; public: string } {
+  for (;;) {
+    const key = utils.generateKeyPairSync('ed25519');
+    if (!(utils.parseKey(key.private) instanceof Error)) return key;
+  }
+}
+
 export function startSshServer(
   opts: { password?: string; banner?: string; sftpRoot?: string } = {},
 ): Promise<TestSshServer> {
-  const key = utils.generateKeyPairSync('ed25519');
+  const key = hostKey();
   const clients = new Set<ssh2.Connection>();
   const sftpClients = new Set<ssh2.Connection>();
   const server = new Server({ hostKeys: [key.private] }, (client) => {
