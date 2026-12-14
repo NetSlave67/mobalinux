@@ -434,7 +434,7 @@ test.describe('connections', () => {
       });
       const inKeyring = () =>
         readdirSync(dataDir).filter((f) => f.startsWith('secret-application'));
-      expect(inKeyring()).toHaveLength(1);
+      await expect.poll(() => inKeyring().length).toBe(1);
 
       await openMenu('Passwords…');
       const dlg = page.locator('#dialog');
@@ -447,7 +447,7 @@ test.describe('connections', () => {
       await dlg.getByRole('button', { name: 'Set master password' }).click();
       await expect(dlg).not.toBeVisible();
       // Moved out of the keyring into the encrypted vault.
-      expect(inKeyring()).toHaveLength(0);
+      await expect.poll(() => inKeyring().length).toBe(0);
       const vaultText = readFileSync(join(dataDir, 'vault.json'), 'utf8');
       expect(vaultText).not.toContain('saved-pw');
 
@@ -535,7 +535,9 @@ test.describe('connections', () => {
       ['core-rtr', true],
       ['switch', false],
     ]);
-    expect(readdirSync(dataDir).filter((f) => f.startsWith('secret-application'))).toHaveLength(1);
+    await expect
+      .poll(() => readdirSync(dataDir).filter((f) => f.startsWith('secret-application')).length)
+      .toBe(1);
   });
 
   test('explains a dropped connection and reconnects on Enter', async () => {
