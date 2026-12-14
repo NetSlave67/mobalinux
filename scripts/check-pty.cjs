@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports, no-console -- a plain Node script run inside a container */
 // Release check, run inside a clean container with the installed package:
 //   ELECTRON_RUN_AS_NODE=1 /opt/MobaLinux/mobalinux scripts/check-pty.cjs
 // Fails when the native terminal library can't load there (e.g. built against a newer glibc).
