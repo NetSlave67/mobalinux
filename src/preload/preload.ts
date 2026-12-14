@@ -28,6 +28,7 @@ const api: MobaApi = {
   sshClose: (tabId) => ipcRenderer.send('ssh:close', tabId),
   onSshData: (cb) => void ipcRenderer.on('ssh:data', (_e, id, data) => cb(id, data)),
   onSshExit: (cb) => void ipcRenderer.on('ssh:exit', (_e, id, reason) => cb(id, reason)),
+  onSshStall: (cb) => void ipcRenderer.on('ssh:stall', (_e, id, stalled) => cb(id, stalled)),
 
   sftpHome: invoke('sftp:home'),
   sftpList: invoke('sftp:list'),
@@ -52,6 +53,16 @@ const api: MobaApi = {
   fonts: invoke('fonts:list'),
   onPrompt: (cb) => void ipcRenderer.on('prompt', (_e, id, req) => cb(id, req)),
   answerPrompt: invoke('prompt:answer'),
+
+  passwordStatus: invoke('passwords:status'),
+  enableMaster: invoke('passwords:enableMaster'),
+  disableMaster: invoke('passwords:disableMaster'),
+  changeMaster: invoke('passwords:changeMaster'),
+  lockPasswords: invoke('passwords:lock'),
+  revealPasswords: invoke('passwords:reveal'),
+  setPassword: invoke('passwords:set'),
+  exportSessions: invoke('sessions:export'),
+  importSessions: invoke('sessions:import'),
 
   rdpOpen: invoke('rdp:open'),
   webOpen: invoke('web:open'),

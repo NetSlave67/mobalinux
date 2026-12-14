@@ -114,6 +114,57 @@ export class Store {
     this.persist();
   }
 
+  /**
+   * Adds imported groups and sessions in one write. Items with an id that already exists
+   * are updated (re-importing a backup restores it). Links to VPNs or groups this computer
+   * doesn't have are dropped; invalid sessions are skipped and named in the result.
+   */
+  importItems(
+    groups: Group[],
+    sessions: Session[],
+  ): { groups: number; sessions: string[]; skipped: string[] } {
+    const hasVpn = (id?: string): boolean => !!id && this.data.vpns.some((v) => v.id === id);
+    let groupCount = 0;
+    const skipped: string[] = [];
+    for (const g of groups) {
+      try {
+        const item = { ...g, name: String(g.name ?? '').trim() };
+        if (!hasVpn(item.vpnId)) delete item.vpnId;
+        validateGroup(item);
+        upsert(this.data.groups, item);
+        groupCount++;
+      } catch {
+        skipped.push(`group ${String(g.name || g.id)}`);
+      }
+    }
+    const imported: string[] = [];
+    for (const s of sessions) {
+      try {
+        const item = { ...s, name: String(s.name ?? '').trim() };
+        if (!hasVpn(item.vpnId)) delete item.vpnId;
+        if (item.groupId && !this.data.groups.some((g) => g.id === item.groupId)) {
+          delete item.groupId;
+        }
+        validateSession(item);
+        upsert(this.data.sessions, item);
+        imported.push(item.id);
+      } catch {
+        skipped.push(String(s.name || s.id));
+      }
+    }
+    this.persist();
+    return { groups: groupCount, sessions: imported, skipped };
+  }
+
+  /** Groups and sessions as they are saved, for export. */
+  exportItems(): { groups: Group[]; sessions: Session[] } {
+    return structuredClone({ groups: this.data.groups, sessions: this.data.sessions });
+  }
+
+  passwordIds(): string[] {
+    return [...this.data.passwords];
+  }
+
   saveVpn(input: Input<VpnProfile>): VpnProfile {
     validateVpn(input);
     const vpn = upsert(this.data.vpns, { ...input, name: input.name.trim() });

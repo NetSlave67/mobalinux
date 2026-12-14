@@ -29,7 +29,33 @@ export type PromptRequest =
       /** A different certificate was trusted for this host before. */
       changed: boolean;
     }
-  | { kind: 'login'; host: string; realm: string };
+  | { kind: 'login'; host: string; realm: string }
+  /** The saved passwords are locked; retry: the last master password was wrong. */
+  | { kind: 'unlock'; retry: boolean }
+  /** An import file is encrypted; retry: the last password was wrong. */
+  | { kind: 'exportPassword'; retry: boolean };
+
+export interface PasswordStatus {
+  /** A master password protects the saved passwords (else they are in the keyring). */
+  master: boolean;
+  unlocked: boolean;
+  /** How many sessions have a saved password. */
+  saved: number;
+}
+
+export interface ExportResult {
+  file: string;
+  sessions: number;
+  passwords: number;
+}
+
+export interface ImportResult {
+  groups: number;
+  sessions: number;
+  passwords: number;
+  /** Names of items that were not valid and were left out. */
+  skipped: string[];
+}
 
 /** Surface exposed to the renderer as window.moba (see preload). */
 export interface MobaApi {
@@ -65,6 +91,8 @@ export interface MobaApi {
   sshClose(tabId: string): void;
   onSshData(cb: (tabId: string, data: string) => void): void;
   onSshExit(cb: (tabId: string, reason: string) => void): void;
+  /** The server stopped answering for a while (true), or answers again (false). */
+  onSshStall(cb: (tabId: string, stalled: boolean) => void): void;
 
   sftpHome(tabId: string): Promise<string>;
   sftpList(tabId: string, dir: string): Promise<RemoteEntry[]>;
@@ -98,6 +126,25 @@ export interface MobaApi {
   /** Questions from the main process (certificates, website logins). */
   onPrompt(cb: (id: number, request: PromptRequest) => void): void;
   answerPrompt(id: number, answer: unknown): Promise<void>;
+
+  passwordStatus(): Promise<PasswordStatus>;
+  enableMaster(master: string): Promise<PasswordStatus>;
+  /** Moves the passwords back into the desktop keyring. */
+  disableMaster(master: string): Promise<PasswordStatus>;
+  changeMaster(current: string, next: string): Promise<PasswordStatus>;
+  lockPasswords(): Promise<PasswordStatus>;
+  /** Every saved password; needs the master password even when unlocked. */
+  revealPasswords(master: string): Promise<{ sessionId: string; password: string }[]>;
+  /** null removes the saved password. */
+  setPassword(sessionId: string, password: string | null): Promise<void>;
+  /** Undefined when the save dialog was cancelled. */
+  exportSessions(opts: {
+    passwords: boolean;
+    exportPassword?: string;
+    master?: string;
+  }): Promise<ExportResult | undefined>;
+  /** Undefined when cancelled. */
+  importSessions(): Promise<ImportResult | undefined>;
 
   rdpOpen(sessionId: string): Promise<void>;
   webOpen(sessionId: string): Promise<{ partition: string; url: string }>;

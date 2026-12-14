@@ -194,3 +194,27 @@ describe('Store', () => {
     expect(() => make()).toThrow();
   });
 });
+
+describe('Store import', () => {
+  it('adds new items, updates existing ones, and drops dangling links', () => {
+    const s = make();
+    const g = s.saveGroup({ name: 'Old name' });
+    const existing = s.saveSession({ name: 'old', protocol: 'ssh', host: 'h1', groupId: g.id });
+    const res = s.importItems(
+      [{ id: g.id, name: 'New name', vpnId: 'not-here' }],
+      [
+        { id: existing.id, name: 'renamed', protocol: 'ssh', host: 'h2', groupId: g.id },
+        { id: 'n1', name: 'fresh', protocol: 'telnet', host: 'sw1', groupId: 'missing-group' },
+        { id: 'bad', name: '', protocol: 'ssh', host: 'x' },
+      ],
+    );
+    expect(res).toEqual({ groups: 1, sessions: [existing.id, 'n1'], skipped: ['bad'] });
+    const cfg = make().config();
+    expect(cfg.groups).toEqual([{ id: g.id, name: 'New name' }]);
+    expect(cfg.sessions.find((x) => x.id === existing.id)).toMatchObject({
+      name: 'renamed',
+      host: 'h2',
+    });
+    expect(cfg.sessions.find((x) => x.id === 'n1')?.groupId).toBeUndefined();
+  });
+});

@@ -16,6 +16,11 @@ const PATHS = {
   expand: '<path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/>',
   // Checkbox with a tick: select.
   select: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="m8 12 3 3 5-6"/>',
+  // Tab layouts: one pane, two columns, two rows, four.
+  'layout-single': '<rect x="3" y="4" width="18" height="16" rx="2"/>',
+  'layout-columns': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
+  'layout-rows': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>',
+  'layout-grid': '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 12h18"/>',
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -79,6 +79,12 @@ async function optionValue(select: string, label: string): Promise<string> {
     .getAttribute('value') as Promise<string>;
 }
 
+/** Picks an item from the gear menu. */
+async function openMenu(item: string): Promise<void> {
+  await page.click('#settings');
+  await page.getByRole('menuitem', { name: item }).click();
+}
+
 test.beforeEach(async () => {
   dataDir = mkdtempSync(join(tmpdir(), 'moba-e2e-'));
   await launch();
@@ -300,6 +306,71 @@ test.describe('connections', () => {
     await expect(page.locator('#empty')).toBeVisible();
   });
 
+  test('shows terminals side by side and in a grid', async () => {
+    for (const name of ['left', 'right', 'third']) {
+      await page.click('#add-session');
+      await fill({
+        name,
+        protocol: 'ssh',
+        host: '127.0.0.1',
+        port: String(ssh.port),
+        username: 'me',
+      });
+      await page.locator('.session', { hasText: name }).dblclick();
+      await expect(page.locator('.view.active .xterm-rows')).toContainText('hello from e2e');
+    }
+    const shown = page.locator('#views > .view.shown');
+    await expect(shown).toHaveCount(1);
+
+    await page.click('#layout');
+    await page.getByRole('menuitem', { name: 'Side by side' }).click();
+    await expect(shown).toHaveCount(2);
+    const boxes = await Promise.all([0, 1].map(async (i) => (await shown.nth(i).boundingBox())!));
+    const [a, b] = boxes.sort((p, q) => p.x - q.x);
+    expect(b.x).toBeGreaterThan(a.x + a.width - 2);
+    expect(Math.abs(a.y - b.y)).toBeLessThan(2);
+
+    // Clicking a pane focuses it; typing goes to that terminal only.
+    const other = page.locator('#views > .view.shown:not(.active)');
+    const name = (await page.locator('.tab.shown').textContent())!.replace('×', '');
+    await other.locator('.term').click();
+    await expect(page.locator('.tab.active')).toHaveText(new RegExp(name));
+    await page.keyboard.type('only-here');
+    await expect(page.locator('.view.active .xterm-rows')).toContainText('only-here');
+    await expect(page.locator('#views > .view.shown:not(.active) .xterm-rows')).not.toContainText(
+      'only-here',
+    );
+
+    // A tab that isn't shown goes into the focused pane, replacing what was there.
+    const hidden = page.locator('.tab:not(.active):not(.shown)');
+    await expect(hidden).toHaveCount(1);
+    const replaced = (await page.locator('.tab.active').textContent())!.replace('×', '');
+    await hidden.click();
+    await expect(shown).toHaveCount(2);
+    await expect(page.locator('.tab', { hasText: replaced })).not.toHaveClass(/active|shown/);
+    await expect(page.locator('.view.active .xterm-rows')).not.toContainText('only-here');
+
+    await page.click('#layout');
+    await page.getByRole('menuitem', { name: 'Grid of four' }).click();
+    await expect(shown).toHaveCount(3);
+    // Every terminal fits its pane.
+    for (const pane of await shown.all()) {
+      const fits = await pane.locator('.term').evaluate((el) => {
+        const screen = el.querySelector('.xterm-screen')!.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return screen.bottom <= box.bottom + 0.5 && screen.right <= box.right + 0.5;
+      });
+      expect(fits).toBe(true);
+    }
+
+    // The layout is remembered; closing tabs lets the others fill the space.
+    await page.reload();
+    await page.waitForSelector('#tree');
+    await expect(page.locator('#layout')).toHaveAttribute('title', /Grid of four/);
+    await page.click('#layout');
+    await page.getByRole('menuitem', { name: 'One at a time' }).click();
+  });
+
   test('asks for the password in the terminal when none is saved', async () => {
     const locked = await startSshServer({ password: 'right-pw', banner: 'logged in\r\n' });
     try {
@@ -347,6 +418,124 @@ test.describe('connections', () => {
     } finally {
       void locked.close(); // finishes once the app disconnects
     }
+  });
+
+  test('protects saved passwords with a master password', async () => {
+    const locked = await startSshServer({ password: 'saved-pw', banner: 'auto login ok\r\n' });
+    try {
+      await page.click('#add-session');
+      await fill({
+        name: 'vaulted',
+        protocol: 'ssh',
+        host: '127.0.0.1',
+        port: String(locked.port),
+        username: 'admin',
+        password: 'saved-pw',
+      });
+      const inKeyring = () =>
+        readdirSync(dataDir).filter((f) => f.startsWith('secret-application'));
+      expect(inKeyring()).toHaveLength(1);
+
+      await openMenu('Passwords…');
+      const dlg = page.locator('#dialog');
+      await expect(dlg).toContainText('1 saved password is kept in your desktop keyring');
+      await dlg.locator('[name="master"]').fill('master-pw-1');
+      await dlg.locator('[name="again"]').fill('master-pw-2');
+      await dlg.getByRole('button', { name: 'Set master password' }).click();
+      await expect(dlg.locator('.error')).toHaveText(/different/);
+      await dlg.locator('[name="again"]').fill('master-pw-1');
+      await dlg.getByRole('button', { name: 'Set master password' }).click();
+      await expect(dlg).not.toBeVisible();
+      // Moved out of the keyring into the encrypted vault.
+      expect(inKeyring()).toHaveLength(0);
+      const vaultText = readFileSync(join(dataDir, 'vault.json'), 'utf8');
+      expect(vaultText).not.toContain('saved-pw');
+
+      // Viewing needs the master password again.
+      await openMenu('Passwords…');
+      await dlg.locator('[name="master"]').fill('wrong-password');
+      await dlg.getByRole('button', { name: 'Show passwords' }).click();
+      await expect(dlg.locator('.error')).toHaveText(/Wrong master password/);
+      await dlg.locator('[name="master"]').fill('master-pw-1');
+      await dlg.getByRole('button', { name: 'Show passwords' }).click();
+      const row = dlg.locator('.pw-row', { hasText: 'vaulted' });
+      await expect(row.locator('.secret')).not.toHaveText('saved-pw');
+      await row.getByRole('button', { name: 'Show' }).click();
+      await expect(row.locator('.secret')).toHaveText('saved-pw');
+      await dlg.getByRole('button', { name: 'Close' }).click();
+
+      // After a restart the app asks once, then connects with the saved password.
+      await app.close();
+      await launch();
+      await page.locator('.session', { hasText: 'vaulted' }).dblclick();
+      const prompt = page.locator('#prompt');
+      await expect(prompt).toContainText('Unlock saved passwords');
+      await prompt.locator('[name="password"]').fill('not-it-at-all');
+      await prompt.getByRole('button', { name: 'Unlock' }).click();
+      await expect(prompt).toContainText('Wrong password');
+      await prompt.locator('[name="password"]').fill('master-pw-1');
+      await prompt.getByRole('button', { name: 'Unlock' }).click();
+      await expect(page.locator('.view.active .xterm-rows')).toContainText('auto login ok');
+    } finally {
+      void locked.close();
+    }
+  });
+
+  test('exports sessions with passwords, encrypted, and imports them back', async () => {
+    await page.click('#add-session');
+    await fill({
+      name: 'core-rtr',
+      protocol: 'ssh',
+      host: '10.20.30.1',
+      username: 'admin',
+      password: 'router-pw',
+    });
+    await page.click('#add-session');
+    await fill({ name: 'switch', protocol: 'telnet', host: '10.20.30.2' });
+    const file = join(dataDir, 'backup.json');
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showSaveDialog = (async () => ({ canceled: false, filePath: path })) as never;
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as never;
+    }, file);
+
+    await openMenu('Export sessions…');
+    const dlg = page.locator('#dialog');
+    await dlg.locator('[name="passwords"]').check();
+    await dlg.locator('[name="exportPassword"]').fill('export-pw-1');
+    await dlg.locator('[name="again"]').fill('export-pw-1');
+    await dlg.getByRole('button', { name: 'Export…' }).click();
+    await expect(page.locator('#toast')).toContainText('Exported 2 sessions and 1 password');
+    const text = readFileSync(file, 'utf8');
+    for (const leak of ['router-pw', '10.20.30.1', 'core-rtr']) expect(text).not.toContain(leak);
+
+    // Start over on a "new computer" and import.
+    await app.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    mkdirSync(dataDir);
+    writeFileSync(join(dataDir, 'backup.json'), text);
+    await launch();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as never;
+    }, file);
+    await openMenu('Import sessions…');
+    const prompt = page.locator('#prompt');
+    await prompt.locator('[name="password"]').fill('export-pw-1');
+    await prompt.getByRole('button', { name: 'Import' }).click();
+    await expect(page.locator('#toast')).toContainText(
+      'Imported 2 sessions, 0 groups and 1 password',
+    );
+    await expect(page.locator('.session')).toHaveCount(2);
+    const saved = await page.evaluate(async () =>
+      (await (window as unknown as { moba: MobaApi }).moba.config()).sessions.map((s) => [
+        s.name,
+        !!s.hasPassword,
+      ]),
+    );
+    expect(saved.sort()).toEqual([
+      ['core-rtr', true],
+      ['switch', false],
+    ]);
+    expect(readdirSync(dataDir).filter((f) => f.startsWith('secret-application'))).toHaveLength(1);
   });
 
   test('explains a dropped connection and reconnects on Enter', async () => {
@@ -602,7 +791,7 @@ test.describe('files over SFTP', () => {
     const editor = join(dataDir, 'my-editor');
     writeFileSync(editor, `#!/bin/sh\necho "$2" > "${dataDir}/opened"\n`);
     chmodSync(editor, 0o755);
-    await page.click('#settings');
+    await openMenu('Settings…');
     const dlg = page.locator('dialog[open]');
     await dlg.locator('[name="editor"]').selectOption({ label: 'Custom command…' });
     await dlg.locator('[name="editorCommand"]').fill(`${editor} --wait {file}`);
@@ -640,14 +829,14 @@ test('changes theme and fonts, previews live and remembers them', async () => {
       (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(),
       name,
     );
-  await page.click('#settings');
+  await openMenu('Settings…');
   const dlg = page.locator('dialog[open]');
   await dlg.locator('[name="theme"]').selectOption('tokyo-night');
   await expect.poll(() => cssVar('--bg')).toBe('#1a1b26');
   await dlg.getByRole('button', { name: 'Cancel' }).click();
   await expect.poll(() => cssVar('--bg')).toBe('#15171c');
 
-  await page.click('#settings');
+  await openMenu('Settings…');
   await dlg.locator('[name="theme"]').selectOption('catppuccin-latte');
   await dlg.locator('[name="font"]').selectOption('Hack');
   await dlg.locator('[name="fontSize"]').fill('15');

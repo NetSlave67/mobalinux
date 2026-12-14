@@ -373,13 +373,26 @@ main {
   min-width: 0;
 }
 
-#tabs {
-  scrollbar-width: none;
+.tab-bar {
   display: flex;
+  align-items: stretch;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
-  overflow-x: auto;
   min-height: 34px;
+}
+
+#tabs {
+  scrollbar-width: none;
+  flex: 1;
+  display: flex;
+  overflow-x: auto;
+}
+
+#layout {
+  flex: none;
+  width: 34px;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
 }
 
 .tab {
@@ -395,6 +408,12 @@ main {
 .tab.active {
   background: var(--bg);
   color: var(--text);
+}
+
+/* Visible in another pane of a split. */
+.tab.shown {
+  color: var(--text);
+  box-shadow: inset 0 -2px var(--line);
 }
 
 #views {
@@ -421,6 +440,36 @@ main {
 
 .view.active {
   display: flex;
+}
+
+/* Split layouts: panes in a grid, a thin line between them, the focused one outlined. */
+#views.split {
+  display: grid;
+  gap: 1px;
+  background: var(--line);
+}
+
+#views.split > .view {
+  position: relative;
+  inset: auto;
+  background: var(--bg);
+}
+
+#views.split > .view.shown {
+  display: flex;
+}
+
+#views.split > .view.active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--accent);
+  pointer-events: none;
+  z-index: 5;
+}
+
+#views.split > #empty {
+  display: none;
 }
 
 .term {
@@ -573,10 +622,32 @@ button.primary {
 }
 
 .ssh-body {
+  position: relative;
   flex: 1;
   display: flex;
   min-height: 0;
   min-width: 0;
+}
+
+/* Shown over the terminal while the server is silent; the session is kept open. */
+.stall-note {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: var(--panel);
+  border: 1px solid var(--warn);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.tab.stalled span {
+  opacity: 0.55;
+  font-style: italic;
 }
 
 .files {
@@ -588,6 +659,11 @@ button.primary {
   flex-direction: column;
   border-right: 1px solid var(--line);
   background: var(--panel);
+}
+
+/* In a split the terminal needs the room more than the file list does. */
+#views.split .files {
+  max-width: 40%;
 }
 
 .files[hidden] {
@@ -907,4 +983,81 @@ button.primary.danger {
   display: flex;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* Passwords and export dialogs */
+dialog.wide {
+  width: 640px;
+}
+
+dialog .warn {
+  color: var(--warn);
+}
+
+dialog label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.export-secret[hidden] {
+  display: none;
+}
+
+.pw-list {
+  max-height: 50vh;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.pw-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.pw-row > div:first-child {
+  display: grid;
+  min-width: 0;
+}
+
+.pw-row small {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pw-row .secret {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.pw-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.pw-actions button {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+dialog .buttons.spread {
+  flex-wrap: wrap;
+}
+
+dialog .buttons .grow {
+  flex: 1;
+}
+
+button.danger {
+  color: var(--bad);
 }

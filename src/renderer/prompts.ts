@@ -100,12 +100,60 @@ function loginPrompt(r: Extract<PromptRequest, { kind: 'login' }>) {
   });
 }
 
+/** One password field: the master password, or an import file's export password. */
+export function passwordPrompt(
+  title: string,
+  text: string,
+  retry: boolean,
+  confirm: string,
+): Promise<string | undefined> {
+  return ask(() => {
+    const password = h('input', {
+      name: 'password',
+      type: 'password',
+      autocomplete: 'off',
+      required: true,
+    });
+    const parts = dialog(
+      title,
+      [
+        h('p', { textContent: text }),
+        ...(retry
+          ? [h('p', { className: 'error', textContent: 'Wrong password, try again.' })]
+          : []),
+        h('label', {}, 'Password', password),
+      ],
+      confirm,
+    );
+    return { ...parts, value: () => password.value };
+  });
+}
+
+function answerFor(request: PromptRequest): Promise<unknown> {
+  switch (request.kind) {
+    case 'cert':
+      return certPrompt(request);
+    case 'login':
+      return loginPrompt(request);
+    case 'unlock':
+      return passwordPrompt(
+        'Unlock saved passwords',
+        'Your saved passwords are protected by a master password.',
+        request.retry,
+        'Unlock',
+      );
+    case 'exportPassword':
+      return passwordPrompt(
+        'Encrypted export',
+        'This file is encrypted. Enter the password that was chosen when it was exported.',
+        request.retry,
+        'Import',
+      );
+  }
+}
+
 export function listenForPrompts(): void {
   moba.onPrompt((id, request) =>
-    enqueue(async () => {
-      const answer =
-        request.kind === 'cert' ? await certPrompt(request) : await loginPrompt(request);
-      await moba.answerPrompt(id, answer);
-    }),
+    enqueue(async () => moba.answerPrompt(id, await answerFor(request))),
   );
 }

@@ -16,7 +16,12 @@
         <span class="brand">MobaLinux</span>
         <button id="add-session" title="New session">+ Session</button>
         <button id="add-group" title="New group">+ Group</button>
-        <button id="settings" class="icon" title="Settings" aria-label="Settings">
+        <button
+          id="settings"
+          class="icon"
+          title="Settings, passwords, export and import"
+          aria-label="Menu"
+        >
           <svg
             viewBox="0 0 24 24"
             width="15"
@@ -51,7 +56,10 @@
       </section>
     </aside>
     <main>
-      <div id="tabs" role="tablist"></div>
+      <div class="tab-bar">
+        <div id="tabs" role="tablist"></div>
+        <button id="layout" class="icon" type="button"></button>
+      </div>
       <div id="views">
         <p id="empty">Double-click a session to connect.</p>
       </div>

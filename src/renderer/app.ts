@@ -1,10 +1,11 @@
+import { importSessions, openExport, openPasswords } from './passwords';
 import '@xterm/xterm/css/xterm.css';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import type { Config, Session, VpnStatus } from '../shared/types';
 import { DEFAULT_PORTS } from '../shared/types';
-import { $, errorText, guard, h, moba, toast } from './dom';
-import { addTab, tabs } from './tabs';
+import { $, errorText, guard, h, moba, showMenu, toast } from './dom';
+import { addTab, initLayoutButton, tabs } from './tabs';
 import { createFilePanel } from './files';
 import { listenForPrompts } from './prompts';
 import { onAppearance, terminalTheme } from './appearance';
@@ -598,6 +599,8 @@ async function connectSsh(s: Session, term: Terminal, reuseId?: string): Promise
 
 const exitHandlers = new Map<string, (reason: string) => void>();
 moba.onSshExit((id, reason) => exitHandlers.get(id)?.(reason));
+const stallHandlers = new Map<string, (stalled: boolean) => void>();
+moba.onSshStall((id, stalled) => stallHandlers.get(id)?.(stalled));
 
 /** SSH or Telnet terminal tab. SSH tabs also get the file panel. */
 async function openTerminal(s: Session): Promise<void> {
@@ -615,7 +618,23 @@ async function openTerminal(s: Session): Promise<void> {
   const files = ssh ? createFilePanel(`${s.username ? `${s.username}@` : ''}${s.host}`) : undefined;
   const refit = (): void => void requestAnimationFrame(() => container.offsetParent && fit.fit());
   if (files) files.onLayout = refit;
-  const layout = h('div', { className: 'ssh-body' }, ...(files ? [files.el] : []), container);
+  const stallNote = h('div', {
+    className: 'stall-note',
+    hidden: true,
+    textContent: 'No reply from the server, waiting…',
+    title: 'The session stays open and carries on when the server answers again.',
+  });
+  const layout = h(
+    'div',
+    { className: 'ssh-body' },
+    ...(files ? [files.el] : []),
+    container,
+    stallNote,
+  );
+  const setStalled = (stalled: boolean): void => {
+    stallNote.hidden = !stalled;
+    tab.el.classList.toggle('stalled', stalled);
+  };
 
   let tabId: string | undefined;
   let state: 'connecting' | 'connected' | 'closed' = 'connecting';
@@ -629,6 +648,7 @@ async function openTerminal(s: Session): Promise<void> {
         moba.sshClose(tabId);
         terminals.delete(tabId);
         exitHandlers.delete(tabId);
+        stallHandlers.delete(tabId);
       }
       term.dispose();
     },
@@ -655,8 +675,10 @@ async function openTerminal(s: Session): Promise<void> {
       if (!tabs.includes(tab)) return moba.sshClose(id);
       tabId = id;
       terminals.set(id, term);
+      stallHandlers.set(id, setStalled);
       exitHandlers.set(id, (reason) => {
         state = 'closed';
+        setStalled(false);
         term.write(`\r\n\x1b[33m[${reason}]\x1b[0m \x1b[2mPress Enter to reconnect.\x1b[0m\r\n`);
       });
       state = 'connected';
@@ -774,7 +796,17 @@ async function open(s: Session): Promise<void> {
 $('#add-session').onclick = () => editSession();
 $('#add-group').onclick = () => editGroup();
 $('#add-vpn').onclick = () => editVpn();
-$('#settings').onclick = () => openSettings();
+$('#settings').onclick = () => {
+  const r = $('#settings').getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [
+    { label: 'Settings…', action: openSettings },
+    { label: 'Passwords…', action: () => void guard(openPasswords) },
+    'separator',
+    { label: 'Export sessions…', action: () => void guard(openExport) },
+    { label: 'Import sessions…', action: () => void importSessions(refresh) },
+  ]);
+};
+initLayoutButton($('#layout') as HTMLButtonElement);
 listenForPrompts();
 $('#filter').oninput = renderTree;
 $('#tree').addEventListener('keydown', (e) => {

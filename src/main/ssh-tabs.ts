@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import type { Client } from 'ssh2';
 import type { Session } from '../shared/types';
 import type { Log } from './log';
-import { connect, describeError, openShell, type SshOptions, type SshShell } from './ssh';
+import { connect, describeError, onStall, openShell, type SshOptions, type SshShell } from './ssh';
 import { openSftp, RemoteFs } from './sftp';
 
 export interface Target {
@@ -16,6 +16,8 @@ export interface Target {
 export interface SshTabEvents {
   data(tabId: string, text: string): void;
   exit(tabId: string, reason: string): void;
+  /** The server went quiet for a while (true) or was heard from again (false). */
+  stall?(tabId: string, stalled: boolean): void;
 }
 
 interface Tab {
@@ -70,6 +72,13 @@ export class SshTabs {
     shell.stream.on('exit', (code: number | null) => (tab.exitCode = code));
     shell.stream.on('close', () => shell.client.end());
     shell.client.on('error', (err) => (tab.lastError = err));
+    onStall(shell.client, (stalled) => {
+      this.log.write(
+        'ssh',
+        `${label}: ${stalled ? 'no reply from the server, waiting' : 'server answering again'}`,
+      );
+      this.events.stall?.(tabId, stalled);
+    });
     shell.client.on('close', () => {
       this.tabs.delete(tabId);
       void tab.fs?.then((f) => f.client.end()).catch(() => undefined);

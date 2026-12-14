@@ -5,6 +5,10 @@ terminals, RDP sessions and web admin pages, organised into groups, with VPNs th
 inside the app.
 
 - **SSH**: tabbed terminals (xterm.js), password, key or agent auth, host-key pinning.
+  Sessions ride out slow or silent links: a tab shows "waiting" instead of hanging up,
+  and only gives up after five minutes without a word from a server that normally answers.
+- **Split view**: show two terminals side by side, stacked, or four in a grid (the button
+  at the end of the tab bar, or right-click a tab). Clicking a tab puts it in the focused pane.
   A dropped session says why and reconnects when you press Enter.
 - **Telnet**: for switches and older devices. Answers the login and password prompts
   with the saved credentials.
@@ -29,6 +33,12 @@ inside the app.
   app remembers, and filtering opens everything that matches. **Select** (or Ctrl+click,
   Shift+click for a range) picks several sessions to delete at once, saved passwords
   included.
+- **Passwords**: kept in your desktop keyring, or, once you set a master password, in an
+  encrypted vault (scrypt + AES-256-GCM) that MobaLinux unlocks once per run. The
+  Passwords screen (gear menu) shows, copies and changes them after asking for the master
+  password again. A forgotten master password can't be recovered.
+- **Export and import**: groups and sessions to a file, for backups or another computer.
+  With passwords included, the whole file is encrypted with a password you choose.
 - **App-scoped VPNs**: WireGuard and OpenVPN tunnels that only MobaLinux uses. Your
   system routes, DNS and other apps are never touched.
 

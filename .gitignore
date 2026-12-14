@@ -15,3 +15,8 @@ vendor/bin/*
 .idea/
 *.ovpn
 *.conf.local
+
+# Never commit saved sessions, passwords or exports
+vault.json
+mobalinux-sessions*.json
+backup*.json

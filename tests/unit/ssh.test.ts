@@ -26,7 +26,7 @@ describe('describeError', () => {
     Object.assign(new Error(message), extra);
 
   it.each([
-    [err('Keepalive timeout', { level: 'client-timeout' }), /stopped answering keepalives/],
+    [err('Keepalive timeout', { level: 'client-timeout' }), /No reply from the server/],
     [err('read ECONNRESET', { code: 'ECONNRESET' }), /reset/],
     [err('Timed out while waiting for handshake', { level: 'client-timeout' }), /timed out/],
     [err('connect EHOSTUNREACH', { code: 'EHOSTUNREACH' }), /unreachable/],

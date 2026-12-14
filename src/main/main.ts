@@ -16,6 +16,11 @@ import type { Settings } from '../shared/types';
 import { findFreerdp, launchRdp, rdpArgs } from './rdp';
 import { Store } from './store';
 import { Secrets } from './secrets';
+import { Vault } from './vault';
+import { Credentials } from './credentials';
+import { WrongPassword } from './sealed';
+import { isEncrypted, readExport, writeExport, type Bundle } from './transfer';
+import { readFile, writeFile } from 'node:fs/promises';
 import { validateSession } from '../shared/validate';
 import { VpnManager } from './vpn/manager';
 import { createWireguardLauncher } from './vpn/wireguard';
@@ -36,6 +41,10 @@ const BLACKHOLE = 'socks5://127.0.0.1:9';
 const vpnPartition = (vpnId: string): string => `persist:vpn-${vpnId}`;
 
 const secrets = new Secrets(process.env.MOBALINUX_SECRET_TOOL);
+const vault = new Vault(join(app.getPath('userData'), 'vault.json'), (retry) =>
+  askUser<string>({ kind: 'unlock', retry }),
+);
+const credentials = new Credentials(secrets, vault);
 
 const binDirs = [join(process.resourcesPath, 'bin'), join(app.getAppPath(), 'vendor/bin')];
 const vpn = new VpnManager({
@@ -97,7 +106,7 @@ function progressReporter(tabId: string): (p: Progress) => void {
 const partitions = new Set<string>([DIRECT]);
 
 async function savedPassword(sessionId: string): Promise<string | undefined> {
-  return store.hasPassword(sessionId) ? secrets.get(sessionId) : undefined;
+  return store.hasPassword(sessionId) ? credentials.get(sessionId) : undefined;
 }
 
 async function proxyPortFor(sessionId: string): Promise<number | undefined> {
@@ -122,20 +131,20 @@ function registerIpc(): void {
     validateSession(input);
     const id = input.id ?? randomUUID();
     // Keyring first: if it fails, nothing is saved and the form can simply be resubmitted.
-    if (pw) await secrets.set(id, input.name, pw);
-    if (pw === null) await secrets.delete(id);
+    if (pw) await credentials.set(id, input.name, pw);
+    if (pw === null) await credentials.delete(id);
     const saved = store.saveSession({ ...input, id });
     if (pw !== undefined) store.setHasPassword(id, pw !== null);
     return saved;
   });
   handle('session:delete', async (id: string) => {
-    if (store.hasPassword(id)) await secrets.delete(id);
+    if (store.hasPassword(id)) await credentials.delete(id);
     store.deleteSession(id);
   });
   handle('session:deleteMany', async (ids: string[]) => {
     if (!Array.isArray(ids)) throw new Error('Expected a list of sessions');
     // Remove saved passwords first; a keyring hiccup should not leave orphaned secrets.
-    for (const id of ids) if (store.hasPassword(id)) await secrets.delete(id);
+    for (const id of ids) if (store.hasPassword(id)) await credentials.delete(id);
     store.deleteSessions(ids);
   });
   handle('vpn:save', (v: Parameters<Store['saveVpn']>[0]) => store.saveVpn(v));
@@ -210,6 +219,7 @@ function registerIpc(): void {
   handle('settings:save', (patch: Partial<Settings>) => store.saveSettings(patch));
   handle('editors:list', () => detectEditors((cmd) => !!which(cmd)));
   handle('fonts:list', () => installedMonoFonts());
+  registerPasswordIpc(handle);
   handle('prompt:answer', (id: number, answer: unknown) => {
     pendingPrompts.get(id)?.(answer);
     pendingPrompts.delete(id);
@@ -436,6 +446,7 @@ app.whenReady().then(async () => {
     {
       data: (tabId, text) => send('ssh:data', tabId, text),
       exit: (tabId, reason) => send('ssh:exit', tabId, reason),
+      stall: (tabId, stalled) => send('ssh:stall', tabId, stalled),
     },
     log,
   );
@@ -457,3 +468,126 @@ app.on('before-quit', (e) => {
   void vpn.downAll().finally(() => app.quit());
 });
 app.on('window-all-closed', () => app.quit());
+
+type Handle = (channel: string, fn: (...args: never[]) => unknown) => void;
+
+/** Master password, the password list, and export/import of sessions. */
+function registerPasswordIpc(handle: Handle): void {
+  const label = (id: string): string => {
+    try {
+      return store.session(id).name;
+    } catch {
+      return id;
+    }
+  };
+  const status = () => ({
+    master: credentials.protectedByMaster(),
+    unlocked: credentials.unlocked(),
+    saved: store.passwordIds().length,
+  });
+  handle('passwords:status', status);
+  handle('passwords:enableMaster', async (master: string) => {
+    await credentials.enableMaster(master, store.passwordIds());
+    log.write('passwords', 'master password turned on');
+    return status();
+  });
+  handle('passwords:disableMaster', async (master: string) => {
+    await credentials.disableMaster(master, label);
+    log.write('passwords', 'master password turned off, passwords moved to the keyring');
+    return status();
+  });
+  handle('passwords:changeMaster', async (current: string, next: string) => {
+    await credentials.changeMaster(current, next);
+    log.write('passwords', 'master password changed');
+    return status();
+  });
+  handle('passwords:lock', () => {
+    credentials.lock();
+    return status();
+  });
+  /** The saved passwords, shown only after the master password is typed again. */
+  handle('passwords:reveal', async (master: string) => {
+    const all = await credentials.reveal(master);
+    return store
+      .config()
+      .sessions.filter((s) => all[s.id] !== undefined)
+      .map((s) => ({ sessionId: s.id, password: all[s.id]! }));
+  });
+  handle('passwords:set', async (id: string, pw: string | null) => {
+    const s = store.session(id);
+    if (pw) await credentials.set(id, s.name, pw);
+    else await credentials.delete(id);
+    store.setHasPassword(id, !!pw);
+  });
+
+  handle(
+    'sessions:export',
+    async (opts: { passwords: boolean; exportPassword?: string; master?: string }) => {
+      const items = store.exportItems();
+      const bundle: Bundle = { ...items };
+      if (opts.passwords) {
+        if (credentials.protectedByMaster()) await credentials.verifyMaster(opts.master ?? '');
+        bundle.passwords = {};
+        for (const id of store.passwordIds()) {
+          const pw = await credentials.get(id);
+          if (pw !== undefined) bundle.passwords[id] = pw;
+        }
+      }
+      const text = await writeExport(bundle, opts.passwords ? opts.exportPassword : undefined);
+      const res = await dialog.showSaveDialog(win!, {
+        title: 'Export sessions',
+        defaultPath: join(app.getPath('documents'), 'mobalinux-sessions.json'),
+        filters: [{ name: 'MobaLinux export', extensions: ['json'] }],
+      });
+      if (res.canceled || !res.filePath) return undefined;
+      await writeFile(res.filePath, text, { mode: 0o600 });
+      log.write(
+        'export',
+        `${items.sessions.length} sessions${bundle.passwords ? ' with passwords' : ''}`,
+      );
+      return {
+        file: basename(res.filePath),
+        sessions: items.sessions.length,
+        passwords: Object.keys(bundle.passwords ?? {}).length,
+      };
+    },
+  );
+
+  handle('sessions:import', async () => {
+    const res = await dialog.showOpenDialog(win!, {
+      title: 'Import sessions',
+      properties: ['openFile'],
+      filters: [{ name: 'MobaLinux export', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return undefined;
+    const text = await readFile(res.filePaths[0], 'utf8');
+    let bundle: Bundle | undefined;
+    if (isEncrypted(text)) {
+      for (let retry = false; !bundle; retry = true) {
+        const password = await askUser<string>({ kind: 'exportPassword', retry });
+        if (password === undefined) return undefined;
+        try {
+          bundle = await readExport(text, password);
+        } catch (err) {
+          if (!(err instanceof WrongPassword)) throw err;
+        }
+      }
+    } else bundle = await readExport(text);
+    const result = store.importItems(bundle.groups, bundle.sessions);
+    let passwords = 0;
+    for (const id of result.sessions) {
+      const pw = bundle.passwords?.[id];
+      if (pw === undefined) continue;
+      await credentials.set(id, label(id), pw);
+      store.setHasPassword(id, true);
+      passwords++;
+    }
+    log.write('import', `${result.sessions.length} sessions, ${passwords} passwords`);
+    return {
+      groups: result.groups,
+      sessions: result.sessions.length,
+      passwords,
+      skipped: result.skipped,
+    };
+  });
+}
