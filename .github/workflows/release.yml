@@ -9,7 +9,9 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: native modules (node-pty) built there need the newest glibc and
+    # would not load on older distros. 24.04 builds run on Ubuntu 22.04+ and Debian 12+.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -26,12 +28,15 @@ jobs:
       # Install each package on a clean system, so a broken dependency fails the release.
       - name: Check the Arch package installs
         run: >-
-          docker run --rm -v "$PWD/release:/r:ro" archlinux:latest
-          sh -c 'pacman -Syu --noconfirm >/dev/null && pacman -U --noconfirm /r/*.pacman && test -x /opt/MobaLinux/mobalinux'
+          docker run --rm -v "$PWD/release:/r:ro" -v "$PWD/scripts:/s:ro" archlinux:latest
+          sh -c 'pacman -Syu --noconfirm >/dev/null && pacman -U --noconfirm /r/*.pacman &&
+          ELECTRON_RUN_AS_NODE=1 /opt/MobaLinux/mobalinux /s/check-pty.cjs'
+      # The oldest supported Ubuntu: if it works here, it works on newer ones.
       - name: Check the Debian/Ubuntu package installs
         run: >-
-          docker run --rm -v "$PWD/release:/r:ro" ubuntu:24.04
-          sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /r/*.deb >/dev/null && test -x /opt/MobaLinux/mobalinux'
+          docker run --rm -v "$PWD/release:/r:ro" -v "$PWD/scripts:/s:ro" ubuntu:22.04
+          sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /r/*.deb >/dev/null &&
+          ELECTRON_RUN_AS_NODE=1 /opt/MobaLinux/mobalinux /s/check-pty.cjs'
       - uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
