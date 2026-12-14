@@ -6,6 +6,8 @@ directories:
 files:
   - dist/**
   - package.json
+  # node-pty: only the Linux build is used.
+  - '!node_modules/node-pty/{prebuilds,deps,third_party,src,scripts}/**'
 asarUnpack:
   - dist/main/socks-server.cjs
 extraResources:

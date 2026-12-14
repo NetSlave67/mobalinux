@@ -23,11 +23,14 @@ const api: MobaApi = {
   onVpnStatus: (cb) => void ipcRenderer.on('vpn:status', (_e, s) => cb(s)),
 
   sshOpen: invoke('ssh:open'),
+  localOpen: invoke('local:open'),
   sshWrite: (tabId, data) => ipcRenderer.send('ssh:write', tabId, data),
   sshResize: (tabId, cols, rows) => ipcRenderer.send('ssh:resize', tabId, cols, rows),
   sshClose: (tabId) => ipcRenderer.send('ssh:close', tabId),
   onSshData: (cb) => void ipcRenderer.on('ssh:data', (_e, id, data) => cb(id, data)),
   onSshExit: (cb) => void ipcRenderer.on('ssh:exit', (_e, id, reason) => cb(id, reason)),
+  sshStats: (tabId, on) => ipcRenderer.send('ssh:stats', tabId, on),
+  onSshStats: (cb) => void ipcRenderer.on('ssh:stats', (_e, id, stats) => cb(id, stats)),
   onSshStall: (cb) => void ipcRenderer.on('ssh:stall', (_e, id, stalled) => cb(id, stalled)),
 
   sftpHome: invoke('sftp:home'),
@@ -55,6 +58,7 @@ const api: MobaApi = {
   answerPrompt: invoke('prompt:answer'),
 
   passwordStatus: invoke('passwords:status'),
+  markAskedMaster: invoke('passwords:askedMaster'),
   enableMaster: invoke('passwords:enableMaster'),
   disableMaster: invoke('passwords:disableMaster'),
   changeMaster: invoke('passwords:changeMaster'),

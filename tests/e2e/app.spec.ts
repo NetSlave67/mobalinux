@@ -41,7 +41,10 @@ function fakeSecretTool(): string {
   return bin;
 }
 
-async function launch(): Promise<void> {
+/** firstRun: start like a new install; otherwise the master password question is skipped. */
+async function launch({ firstRun = false } = {}): Promise<void> {
+  const config = join(dataDir, 'config.json');
+  if (!firstRun && !existsSync(config)) writeFileSync(config, '{"askedMaster":true}');
   app = await electron.launch({
     args: ['.'],
     env: {
@@ -540,6 +543,34 @@ test.describe('connections', () => {
       .toBe(1);
   });
 
+  test("shows the server's CPU, memory and disk under the terminal", async () => {
+    const linux = await startSshServer({ banner: 'stats host\r\n', exec: 'local' });
+    try {
+      await page.click('#add-session');
+      await fill({
+        name: 'linux-box',
+        protocol: 'ssh',
+        host: '127.0.0.1',
+        port: String(linux.port),
+      });
+      await page.locator('.session', { hasText: 'linux-box' }).dblclick();
+      const bar = page.locator('.view.active .stats-bar');
+      await expect(bar.locator('.stat[title="Memory"] .value')).toHaveText(/ \/ /);
+      await expect(bar.locator('.stat[title="CPU"] .value')).toHaveText(/^\d+%$/, {
+        timeout: 15_000,
+      });
+      await expect(bar.locator('.stat[title^="Disk"]')).toBeVisible();
+      // The terminal still fits above the bar.
+      const fits = await page.locator('.view.active .term').evaluate((el) => {
+        const screen = el.querySelector('.xterm-screen')!.getBoundingClientRect();
+        return screen.bottom <= el.getBoundingClientRect().bottom + 0.5;
+      });
+      expect(fits).toBe(true);
+    } finally {
+      void linux.close();
+    }
+  });
+
   test('explains a dropped connection and reconnects on Enter', async () => {
     await page.click('#add-session');
     await fill({ name: 'flaky', protocol: 'ssh', host: '127.0.0.1', port: String(ssh.port) });
@@ -629,7 +660,8 @@ test.describe('files over SFTP', () => {
   };
 
   test('browses folders and shows sizes', async () => {
-    await expect(page.locator('.view.active .file .name')).toHaveText(['etc/', 'readme.txt']);
+    await expect(page.locator('.view.active .file .name')).toHaveText(['etc', 'readme.txt']);
+    await expect(page.locator('.view.active .file.dir .kind')).toHaveCount(1);
     await expect(file('readme.txt').locator('.size')).toHaveText('2 B');
     await file('etc').dblclick();
     await expect(page.locator('.view.active .files .path')).toHaveValue('/etc');
@@ -1013,4 +1045,60 @@ test.describe('VPN', () => {
     await expect(page.locator('.group .row').first()).toHaveText(/^G/);
     await expect(page.locator('.group', { hasText: '·' })).toHaveCount(0);
   });
+});
+
+test('opens a local terminal without a saved session', async () => {
+  await expect(page.locator('#empty-local')).toBeVisible();
+  await page.click('#empty-local');
+  await expect(page.locator('.tab.active')).toHaveText(/Local/);
+  const term = page.locator('.view.active .xterm-rows');
+  await page.locator('.view.active .term').click();
+  await page.keyboard.type('echo local-$((40+2))\n');
+  await expect(term).toContainText('local-42');
+  // Ctrl+Shift+T opens another, even while a terminal has the focus.
+  await page.keyboard.press('Control+Shift+T');
+  await expect(page.locator('.tab.active')).toHaveText(/Local 2/);
+  await expect(page.locator('.tab')).toHaveCount(2);
+  // Exiting the shell offers a new one.
+  await page.locator('.view.active .term').click();
+  await page.keyboard.type('exit\n');
+  await expect(page.locator('.view.active .xterm-rows')).toContainText(
+    'Press Enter to start a new shell',
+  );
+});
+
+test('asks about a master password on first start, once', async () => {
+  await app.close();
+  rmSync(dataDir, { recursive: true, force: true });
+  mkdirSync(dataDir);
+  await launch({ firstRun: true });
+  const dlg = page.locator('#dialog');
+  await expect(dlg).toContainText('Protect your passwords');
+  await dlg.getByRole('button', { name: 'Use the desktop keyring' }).click();
+  await expect(dlg).not.toBeVisible();
+  expect(readFileSync(join(dataDir, 'config.json'), 'utf8')).toContain('"askedMaster": true');
+  await app.close();
+  await launch({ firstRun: true });
+  await page.waitForTimeout(500);
+  await expect(page.locator('#dialog')).not.toBeVisible();
+});
+
+test('uses the same icon style everywhere', async () => {
+  // No text characters standing in for icons.
+  const glyphs = await page.evaluate(() =>
+    [...document.querySelectorAll('button')]
+      .map((b) => b.textContent!.trim())
+      .filter((t) => /^[×✎‹›↻↑↓⤒⋯+]$/.test(t)),
+  );
+  expect(glyphs).toEqual([]);
+  for (const id of [
+    '#settings',
+    '#new-local',
+    '#layout',
+    '#add-session',
+    '#add-group',
+    '#add-vpn',
+  ]) {
+    await expect(page.locator(`${id} svg`)).toHaveCount(1);
+  }
 });

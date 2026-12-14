@@ -3,6 +3,7 @@
 import ssh2 from 'ssh2';
 import type { AddressInfo } from 'node:net';
 import { serveSftp } from './sftp-server';
+import { spawn } from 'node:child_process';
 
 const { Server, utils } = ssh2;
 
@@ -27,7 +28,13 @@ function hostKey(): { private: string; public: string } {
 }
 
 export function startSshServer(
-  opts: { password?: string; banner?: string; sftpRoot?: string } = {},
+  opts: {
+    password?: string;
+    banner?: string;
+    sftpRoot?: string;
+    /** Commands: 'local' runs them on this machine; a function answers with fixed text. */
+    exec?: 'local' | ((command: string) => string);
+  } = {},
 ): Promise<TestSshServer> {
   const key = hostKey();
   const clients = new Set<ssh2.Connection>();
@@ -50,6 +57,21 @@ export function startSshServer(
           serveSftp(accept(), opts.sftpRoot);
         });
         session.on('window-change', (ok) => ok?.());
+        session.on('exec', (accept, reject, info) => {
+          if (!opts.exec) return reject();
+          const stream = accept();
+          if (opts.exec === 'local') {
+            const child = spawn('sh', ['-c', info.command]);
+            child.stdout.pipe(stream);
+            child.stderr.pipe(stream.stderr);
+            child.on('close', (code) => (stream.exit(code ?? 0), stream.end()));
+            stream.on('close', () => child.kill());
+            return;
+          }
+          stream.write(opts.exec(info.command));
+          stream.exit(0);
+          stream.end();
+        });
         session.on('shell', (ok) => {
           const stream = ok();
           stream.write(opts.banner ?? 'welcome to test-host\r\n');

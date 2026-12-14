@@ -1,12 +1,14 @@
-// One entry per open SSH tab: the terminal connection, plus a separate connection for
-// SFTP. Keeping file transfers off the terminal's connection means a server that chokes
-// on SFTP (or a big transfer stalling) can't take the shell down with it.
+// One entry per open SSH tab: the terminal connection, plus a second "side" connection
+// for SFTP and the stats bar. Keeping those off the terminal's connection means a server
+// that chokes on SFTP (or a big transfer stalling) can't take the shell down with it.
 import { randomUUID } from 'node:crypto';
 import type { Client } from 'ssh2';
 import type { Session } from '../shared/types';
 import type { Log } from './log';
 import { connect, describeError, onStall, openShell, type SshOptions, type SshShell } from './ssh';
 import { openSftp, RemoteFs } from './sftp';
+import { startStats, type StatsMonitor } from './stats';
+import type { ServerStats } from '../shared/types';
 
 export interface Target {
   session: Session;
@@ -18,6 +20,8 @@ export interface SshTabEvents {
   exit(tabId: string, reason: string): void;
   /** The server went quiet for a while (true) or was heard from again (false). */
   stall?(tabId: string, stalled: boolean): void;
+  /** A stats sample, or null when the device doesn't support stats. */
+  stats?(tabId: string, stats: ServerStats | null): void;
 }
 
 interface Tab {
@@ -29,7 +33,10 @@ interface Tab {
   lastError?: Error;
   exitCode?: number | null;
   closedByUser?: boolean;
-  fs?: Promise<{ client: Client; fs: RemoteFs }>;
+  /** Second connection, for files and stats; reopened when it drops. */
+  side?: Promise<Client>;
+  fs?: Promise<RemoteFs>;
+  stats?: { monitor?: StatsMonitor; retry?: NodeJS.Timeout };
 }
 
 export class SshTabs {
@@ -81,7 +88,8 @@ export class SshTabs {
     });
     shell.client.on('close', () => {
       this.tabs.delete(tabId);
-      void tab.fs?.then((f) => f.client.end()).catch(() => undefined);
+      this.stopStats(tabId, tab);
+      void tab.side?.then((c) => c.end()).catch(() => undefined);
       const reason = this.reason(tab);
       this.log.write('ssh', `${label}: closed: ${reason}`);
       this.events.exit(tabId, reason);
@@ -119,37 +127,91 @@ export class SshTabs {
     for (const id of [...this.tabs.keys()]) this.close(id);
   }
 
-  /** The tab's file system, on its own connection; reopened if that connection dropped. */
-  fs(tabId: string): Promise<RemoteFs> {
-    const tab = this.tabs.get(tabId);
-    if (!tab) return Promise.reject(new Error('The SSH connection for this tab is closed'));
-    if (!tab.fs) {
+  /** The tab's side connection, opened on first use and again after it drops. */
+  private side(tab: Tab): Promise<Client> {
+    if (!tab.side) {
       const opening = (async () => {
         const target = await this.resolve(tab.sessionId, tab.password);
         const client = await connect(target.session, target.opts);
         client.on('close', () => {
-          if (tab.fs === opening) tab.fs = undefined;
-          this.log.write('sftp', `${tab.label}: file connection closed`);
+          if (tab.side !== opening) return;
+          tab.side = undefined;
+          tab.fs = undefined;
+          this.log.write('ssh', `${tab.label}: side connection closed`);
         });
+        return client;
+      })();
+      tab.side = opening;
+      opening.catch((err: Error) => {
+        if (tab.side === opening) tab.side = undefined;
+        this.log.write('ssh', `${tab.label}: side connection: ${err.message}`);
+      });
+    }
+    return tab.side;
+  }
+
+  /** The tab's file system, on the side connection. */
+  fs(tabId: string): Promise<RemoteFs> {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return Promise.reject(new Error('The SSH connection for this tab is closed'));
+    if (!tab.fs) {
+      const opening = this.side(tab).then(async (client) => {
         const sftp = await openSftp(client).catch((err: Error) => {
-          client.end();
           throw new Error(`SFTP is not available on this server (${err.message})`);
         });
         this.log.write('sftp', `${tab.label}: file connection open`);
-        return { client, fs: new RemoteFs(sftp) };
-      })();
+        return new RemoteFs(sftp);
+      });
       tab.fs = opening;
       opening.catch((err: Error) => {
         if (tab.fs === opening) tab.fs = undefined;
         this.log.write('sftp', `${tab.label}: ${err.message}`);
       });
     }
-    return tab.fs.then((f) => f.fs);
+    return tab.fs;
+  }
+
+  /** Starts the stats bar's sampling; restarts it if the side connection drops. */
+  startStats(tabId: string): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.stats) return;
+    const state: NonNullable<Tab['stats']> = {};
+    tab.stats = state;
+    const begin = async (): Promise<void> => {
+      try {
+        const client = await this.side(tab);
+        if (tab.stats !== state) return;
+        state.monitor = await startStats(
+          client,
+          (s) => this.events.stats?.(tabId, s),
+          (supported) => {
+            state.monitor = undefined;
+            if (!supported) {
+              this.log.write('ssh', `${tab.label}: no stats (not Linux or RouterOS)`);
+              return this.events.stats?.(tabId, null);
+            }
+            if (tab.stats === state) state.retry = setTimeout(() => void begin(), 15_000);
+          },
+        );
+        if (tab.stats !== state) state.monitor.stop();
+      } catch {
+        if (tab.stats === state) state.retry = setTimeout(() => void begin(), 15_000);
+      }
+    };
+    void begin();
+  }
+
+  stopStats(tabId: string, tab = this.tabs.get(tabId)): void {
+    if (!tab?.stats) return;
+    clearTimeout(tab.stats.retry);
+    tab.stats.monitor?.stop();
+    tab.stats = undefined;
   }
 
   /** For tests: the connection used for files, to check it is not the terminal's. */
   async fileClient(tabId: string): Promise<Client | undefined> {
-    return (await this.tabs.get(tabId)?.fs)?.client;
+    const tab = this.tabs.get(tabId);
+    return tab?.side;
   }
 
   terminalClient(tabId: string): Client | undefined {

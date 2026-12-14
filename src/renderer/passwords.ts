@@ -42,18 +42,32 @@ export async function openPasswords(): Promise<void> {
   else offerMaster(status);
 }
 
-function offerMaster(status: PasswordStatus): void {
+/** On first start: offer a master password before any password is saved. */
+export async function askMasterOnFirstRun(): Promise<void> {
+  const status = await moba.passwordStatus();
+  if (status.firstRun) offerMaster(status, true);
+}
+
+function offerMaster(status: PasswordStatus, firstRun = false): void {
   const pw = secret('master');
   const again = secret('again');
   const error = h('p', { className: 'error' });
+  const intro = firstRun
+    ? 'MobaLinux can protect the passwords you save for sessions with a master password. ' +
+      'They are then kept in an encrypted vault, and MobaLinux asks for the master password ' +
+      'once each time it starts. You can also set one later in the menu under Passwords.'
+    : `${status.saved} saved password${status.saved === 1 ? ' is' : 's are'} kept in your desktop keyring. ` +
+      'Set a master password to keep them in an encrypted vault instead. MobaLinux then asks for it ' +
+      'once each time it starts, and it is needed to view passwords here or export them.';
+  const skip = firstRun
+    ? button('Use the desktop keyring', async () => {
+        await moba.markAskedMaster();
+        dlg.close();
+      })
+    : button('Close', () => dlg.close());
   const { dlg, form: f } = form(
-    'Passwords',
-    h('p', {
-      textContent:
-        `${status.saved} saved password${status.saved === 1 ? ' is' : 's are'} kept in your desktop keyring. ` +
-        'Set a master password to keep them in an encrypted vault instead. MobaLinux then asks for it ' +
-        'once each time it starts, and it is needed to view passwords here or export them.',
-    }),
+    firstRun ? 'Protect your passwords' : 'Passwords',
+    h('p', { textContent: intro }),
     h('p', {
       className: 'warn',
       textContent:
@@ -65,7 +79,7 @@ function offerMaster(status: PasswordStatus): void {
     h(
       'div',
       { className: 'buttons' },
-      button('Close', () => dlg.close()),
+      skip,
       h('button', { className: 'primary', textContent: 'Set master password' }),
     ),
   );

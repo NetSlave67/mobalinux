@@ -90,7 +90,7 @@ describe('SshTabs', () => {
     const closed = new Promise<void>((r) => fileClient.once('close', () => r()));
     server.dropSftp();
     await closed;
-    expect(logLines.some((l) => l.includes('file connection closed'))).toBe(true);
+    expect(logLines.some((l) => l.includes('side connection closed'))).toBe(true);
     expect(tabs.has(id)).toBe(true);
     expect(exits.has(id)).toBe(false);
 

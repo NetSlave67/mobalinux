@@ -75,6 +75,27 @@ export interface Settings {
   fontSize: number;
   /** Whether the rest of the interface uses the system font or the terminal font. */
   uiFont: 'system' | 'mono';
+  /** Show CPU, memory, disk and network of Linux and RouterOS servers under SSH terminals. */
+  serverStats: boolean;
+}
+
+/** One sample for the stats bar; fields a device doesn't report are left out. */
+export interface ServerStats {
+  kind: 'linux' | 'routeros';
+  /** Percent. */
+  cpu?: number;
+  /** Bytes. */
+  memUsed?: number;
+  memTotal?: number;
+  /** Bytes, of the root file system (Linux) or the flash (RouterOS). */
+  diskUsed?: number;
+  diskTotal?: number;
+  load?: number;
+  /** Seconds. */
+  uptime?: number;
+  /** Bytes per second, all interfaces but loopback. */
+  rx?: number;
+  tx?: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -84,6 +105,7 @@ export const DEFAULT_SETTINGS: Settings = {
   font: 'JetBrains Mono',
   fontSize: 13,
   uiFont: 'system',
+  serverStats: true,
 };
 
 /** A choice offered in settings for the external editor. */

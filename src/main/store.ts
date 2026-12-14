@@ -19,6 +19,8 @@ interface Data extends Config {
   /** Website certificates the user chose to trust: "host:port" -> fingerprint. */
   trustedCerts: Record<string, string>;
   settings: Settings;
+  /** The first-run question about a master password was answered (set or declined). */
+  askedMaster?: boolean;
 }
 
 type Input<T extends { id: string }> = Omit<T, 'id'> & { id?: string };
@@ -161,6 +163,15 @@ export class Store {
     return structuredClone({ groups: this.data.groups, sessions: this.data.sessions });
   }
 
+  askedMaster(): boolean {
+    return !!this.data.askedMaster;
+  }
+
+  setAskedMaster(): void {
+    this.data.askedMaster = true;
+    this.persist();
+  }
+
   passwordIds(): string[] {
     return [...this.data.passwords];
   }
@@ -233,6 +244,7 @@ export class Store {
     if (!Number.isInteger(next.fontSize) || next.fontSize < 9 || next.fontSize > 24) {
       throw new Error('Font size must be between 9 and 24');
     }
+    next.serverStats = next.serverStats !== false;
     if (next.uiFont !== 'system' && next.uiFont !== 'mono')
       throw new Error('Invalid interface font');
     this.data.settings = next;

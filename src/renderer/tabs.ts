@@ -1,7 +1,7 @@
 // Tabs, shown one at a time or several side by side. In a split layout each pane shows one
 // tab; clicking a tab puts it in the focused pane (or focuses the pane already showing it).
 import { $, h, showMenu, type MenuItem } from './dom';
-import { icon } from './icons';
+import { icon, iconButton } from './icons';
 
 export interface Tab {
   el: HTMLElement;
@@ -118,14 +118,13 @@ export function addTab(
   view: HTMLElement,
   hooks: Pick<Tab, 'onShow' | 'onClose' | 'canClose'> = {},
 ): Tab {
-  const close = h('button', { className: 'icon', textContent: '×', title: 'Close' });
+  const close = iconButton('close', 'Close', (e) => (e.stopPropagation(), closeTab(tab)), 12);
   const label = h('span', { textContent: title });
   const el = h('div', { className: 'tab', role: 'tab' }, label, close);
   const tab: Tab = { el, view: h('div', { className: 'view' }, view), ...hooks };
   el.onclick = () => activate(tab);
   el.onauxclick = (e) => e.button === 1 && closeTab(tab);
   el.oncontextmenu = (e) => (e.preventDefault(), showMenu(e.clientX, e.clientY, tabMenu(tab)));
-  close.onclick = (e) => (e.stopPropagation(), closeTab(tab));
   // Clicking into a pane (or tabbing into it) makes it the focused one.
   const focusPane = (): void => {
     const at = panes.indexOf(tab);

@@ -6,6 +6,7 @@ import { createCodeEditor } from './code-editor';
 import { ask, errorText, guard, h, moba, showMenu, toast, type MenuItem } from './dom';
 import { editorName, settings } from './settings';
 import { addTab, setTabTitle } from './tabs';
+import { icon, iconButton, type IconName } from './icons';
 
 const join = (dir: string, name: string): string => (dir === '/' ? `/${name}` : `${dir}/${name}`);
 const parent = (dir: string): string => dir.replace(/\/[^/]+\/?$/, '') || '/';
@@ -26,15 +27,8 @@ const prefs = {
   },
 };
 
-function button(
-  label: string,
-  title: string,
-  fn: () => void,
-  className = 'icon',
-): HTMLButtonElement {
-  const b = h('button', { className, textContent: label, title, type: 'button' });
-  b.onclick = (e) => (e.stopPropagation(), fn());
-  return b;
+function button(name: IconName, title: string, fn: () => void, size = 16): HTMLButtonElement {
+  return iconButton(name, title, (e) => (e.stopPropagation(), fn()), size);
 }
 
 const panels = new Map<string, (p: TransferProgress) => void>();
@@ -63,7 +57,7 @@ export function createFilePanel(host: string): FilePanel {
   const expand = h(
     'button',
     { type: 'button', className: 'rail', title: 'Show files' },
-    h('span', { textContent: '›' }),
+    icon('forward', 14),
     h('span', { className: 'rail-label', textContent: 'Files' }),
   );
 
@@ -74,14 +68,14 @@ export function createFilePanel(host: string): FilePanel {
     h(
       'div',
       { className: 'files-bar' },
-      button('‹', 'Hide files', () => setCollapsed(true)),
-      button('↑', 'Parent folder', () => void go(parent(cwd))),
-      button('↻', 'Refresh', () => void go(cwd)),
-      menuButton('+', 'New file or folder', () => [
+      button('back', 'Hide files', () => setCollapsed(true)),
+      button('up', 'Parent folder', () => void go(parent(cwd))),
+      button('reload', 'Refresh', () => void go(cwd)),
+      menuButton('plus', 'New file or folder', () => [
         { label: 'New file…', action: () => void newFile() },
         { label: 'New folder…', action: () => void newFolder() },
       ]),
-      menuButton('⤒', 'Upload (or drop files and folders here)', () => [
+      menuButton('upload', 'Upload (or drop files and folders here)', () => [
         { label: 'Upload files…', action: () => void upload() },
         { label: 'Upload folder…', action: () => void upload(undefined, true) },
       ]),
@@ -95,8 +89,8 @@ export function createFilePanel(host: string): FilePanel {
 
   const panel: FilePanel = { el, connect };
 
-  function menuButton(label: string, title: string, items: () => MenuItem[]): HTMLButtonElement {
-    const b = button(label, title, () => {
+  function menuButton(name: IconName, title: string, items: () => MenuItem[]): HTMLButtonElement {
+    const b = button(name, title, () => {
       const r = b.getBoundingClientRect();
       showMenu(r.left, r.bottom + 2, items());
     });
@@ -215,20 +209,31 @@ export function createFilePanel(host: string): FilePanel {
           : settings().doubleClick === 'external'
             ? external(full)
             : editFile(tabId, full, host));
-      const more = button('⋯', 'More actions', () => {
-        const r = more.getBoundingClientRect();
-        select(row);
-        showMenu(r.left, r.bottom + 2, entryMenu(e));
-      });
+      const more = button(
+        'more',
+        'More actions',
+        () => {
+          const r = more.getBoundingClientRect();
+          select(row);
+          showMenu(r.left, r.bottom + 2, entryMenu(e));
+        },
+        14,
+      );
       const row = h(
         'div',
         { className: `file row ${e.type}`, tabIndex: 0, title: full, 'data-name': e.name },
-        h('span', { className: 'name', textContent: dir ? `${e.name}/` : e.name }),
+        icon(dir ? 'folder' : e.link ? 'link' : 'file', 15, 'kind'),
+        h('span', { className: 'name', textContent: e.name }),
         h('span', { className: 'size', textContent: dir ? '' : formatSize(e.size) }),
         h(
           'span',
           { className: 'actions' },
-          button('↓', dir ? 'Download folder' : 'Download', () => void download(full, dir)),
+          button(
+            'download',
+            dir ? 'Download folder' : 'Download',
+            () => void download(full, dir),
+            14,
+          ),
           more,
         ),
       );
@@ -361,6 +366,8 @@ export async function editFile(tabId: string, path: string, host: string): Promi
   });
   const dirty = (): boolean => editor.value() !== saved;
 
+  const saveButton = h('button', { type: 'button', textContent: 'Save', title: 'Save (Ctrl+S)' });
+  saveButton.onclick = () => void save();
   const view = h(
     'div',
     { className: 'editor-view', 'data-path': path },
@@ -368,7 +375,7 @@ export async function editFile(tabId: string, path: string, host: string): Promi
       'div',
       { className: 'web-bar' },
       h('span', { className: 'muted', textContent: `${host}:${path}` }),
-      button('Save', 'Save (Ctrl+S)', () => void save(), ''),
+      saveButton,
     ),
     host_,
   );

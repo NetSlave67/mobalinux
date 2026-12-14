@@ -151,6 +151,7 @@ describe('Store', () => {
       expect(s.settings()).toEqual(DEFAULT_SETTINGS);
       s.saveSettings({ editorCommand: '  code --wait  ', doubleClick: 'external' });
       s.saveSettings({ theme: 'tokyo-night', font: 'Hack', fontSize: 15, uiFont: 'mono' });
+      s.saveSettings({ serverStats: false });
       expect(make().settings()).toEqual({
         editorCommand: 'code --wait',
         doubleClick: 'external',
@@ -158,6 +159,7 @@ describe('Store', () => {
         font: 'Hack',
         fontSize: 15,
         uiFont: 'mono',
+        serverStats: false,
       });
     });
 

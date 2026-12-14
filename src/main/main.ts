@@ -9,6 +9,7 @@ import { SshTabs } from './ssh-tabs';
 import { ExternalEdits } from './external-edit';
 import { Log } from './log';
 import { TelnetConnection } from './telnet';
+import { LocalShell } from './local-shell';
 import { detectEditors, launchEditor } from './editors';
 import { installedMonoFonts } from './fonts';
 import { which } from './vpn/process';
@@ -85,7 +86,13 @@ function askUser<T>(request: Record<string, unknown>): Promise<T | undefined> {
   });
 }
 
-const telnets = new Map<string, TelnetConnection>();
+/** Terminals that aren't SSH: Telnet connections and local shells. */
+interface Stream {
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  close(): void;
+}
+const telnets = new Map<string, Stream>();
 
 const externalEdits = new ExternalEdits(openInEditor, {
   uploaded: (tabId, path) => send('sftp:synced', tabId, path),
@@ -202,7 +209,25 @@ function registerIpc(): void {
       }
     },
   );
-  // Terminal channels are shared by SSH and Telnet tabs.
+  handle('local:open', (cols: number, rows: number, tabId: string = randomUUID()) => {
+    if (telnets.has(tabId)) throw new Error('This tab is already open');
+    const shell = LocalShell.open(
+      { cols, rows },
+      {
+        data: (text) => send('ssh:data', tabId, text),
+        close: (reason) => {
+          telnets.delete(tabId);
+          send('ssh:exit', tabId, reason);
+        },
+      },
+    );
+    telnets.set(tabId, shell);
+    return tabId;
+  });
+  ipcMain.on('ssh:stats', (_e, id: string, on: boolean) =>
+    on ? sshTabs.startStats(id) : sshTabs.stopStats(id),
+  );
+  // Terminal channels are shared by SSH, Telnet and local tabs.
   ipcMain.on('ssh:write', (_e, id: string, data: string) =>
     telnets.has(id) ? telnets.get(id)!.write(data) : sshTabs.write(id, data),
   );
@@ -211,6 +236,7 @@ function registerIpc(): void {
   );
   ipcMain.on('ssh:close', (_e, id: string) => {
     telnets.get(id)?.close();
+    telnets.delete(id);
     sshTabs.close(id);
     void externalEdits.stop(id);
   });
@@ -447,6 +473,7 @@ app.whenReady().then(async () => {
       data: (tabId, text) => send('ssh:data', tabId, text),
       exit: (tabId, reason) => send('ssh:exit', tabId, reason),
       stall: (tabId, stalled) => send('ssh:stall', tabId, stalled),
+      stats: (tabId, stats) => send('ssh:stats', tabId, stats),
     },
     log,
   );
@@ -484,10 +511,13 @@ function registerPasswordIpc(handle: Handle): void {
     master: credentials.protectedByMaster(),
     unlocked: credentials.unlocked(),
     saved: store.passwordIds().length,
+    firstRun: !store.askedMaster() && !credentials.protectedByMaster(),
   });
   handle('passwords:status', status);
+  handle('passwords:askedMaster', () => store.setAskedMaster());
   handle('passwords:enableMaster', async (master: string) => {
     await credentials.enableMaster(master, store.passwordIds());
+    store.setAskedMaster();
     log.write('passwords', 'master password turned on');
     return status();
   });

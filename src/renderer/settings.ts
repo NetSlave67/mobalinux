@@ -91,6 +91,7 @@ export function openSettings(): void {
     h('option', { value: 'mono', textContent: 'Same as terminal' }),
   );
   uiFont.value = current.uiFont;
+  const stats = h('input', { type: 'checkbox', name: 'serverStats', checked: current.serverStats });
   const appearance = (): Settings => ({
     ...current,
     theme: theme.value,
@@ -120,6 +121,13 @@ export function openSettings(): void {
     h('label', {}, 'My editor (for “Open in my editor”)', choice),
     commandLabel,
     h('label', {}, 'Double-clicking a remote file', dbl),
+    h('hr'),
+    h(
+      'label',
+      { className: 'check', title: 'Applies to SSH sessions opened from now on' },
+      stats,
+      'Show CPU, memory and disk of Linux and MikroTik servers under SSH terminals',
+    ),
     error,
     h(
       'div',
@@ -139,6 +147,7 @@ export function openSettings(): void {
         font,
         fontSize,
         uiFont,
+        serverStats: stats.checked,
       });
       saved = true;
       dlg.close();

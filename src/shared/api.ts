@@ -3,6 +3,7 @@ import type {
   EditorChoice,
   Group,
   RemoteEntry,
+  ServerStats,
   Session,
   Settings,
   VpnProfile,
@@ -41,6 +42,8 @@ export interface PasswordStatus {
   unlocked: boolean;
   /** How many sessions have a saved password. */
   saved: number;
+  /** Never asked whether to set a master password (first start). */
+  firstRun: boolean;
 }
 
 export interface ExportResult {
@@ -86,6 +89,8 @@ export interface MobaApi {
     password?: string,
     tabId?: string,
   ): Promise<string>;
+  /** A shell on this computer; shares the terminal calls below. */
+  localOpen(cols: number, rows: number, tabId?: string): Promise<string>;
   sshWrite(tabId: string, data: string): void;
   sshResize(tabId: string, cols: number, rows: number): void;
   sshClose(tabId: string): void;
@@ -93,6 +98,10 @@ export interface MobaApi {
   onSshExit(cb: (tabId: string, reason: string) => void): void;
   /** The server stopped answering for a while (true), or answers again (false). */
   onSshStall(cb: (tabId: string, stalled: boolean) => void): void;
+  /** Turns the stats bar's sampling on or off for an SSH tab. */
+  sshStats(tabId: string, on: boolean): void;
+  /** null: the device doesn't support stats. */
+  onSshStats(cb: (tabId: string, stats: ServerStats | null) => void): void;
 
   sftpHome(tabId: string): Promise<string>;
   sftpList(tabId: string, dir: string): Promise<RemoteEntry[]>;
@@ -128,6 +137,8 @@ export interface MobaApi {
   answerPrompt(id: number, answer: unknown): Promise<void>;
 
   passwordStatus(): Promise<PasswordStatus>;
+  /** Remembers that the first-run master password question was answered. */
+  markAskedMaster(): Promise<void>;
   enableMaster(master: string): Promise<PasswordStatus>;
   /** Moves the passwords back into the desktop keyring. */
   disableMaster(master: string): Promise<PasswordStatus>;

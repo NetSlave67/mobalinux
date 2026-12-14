@@ -83,9 +83,21 @@ button:hover {
 }
 
 button.icon {
+  display: inline-grid;
+  place-items: center;
   border: none;
   padding: 0 4px;
   color: var(--muted);
+}
+
+button.icon:hover {
+  color: var(--text);
+}
+
+button.with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 /* Sidebar */
@@ -118,7 +130,12 @@ button.icon {
 }
 
 #sidebar > header button:not(.icon) {
-  padding: 2px 6px;
+  padding: 2px 6px 2px 4px;
+  gap: 2px;
+}
+
+.brand {
+  flex: none;
 }
 
 #settings {
@@ -388,6 +405,7 @@ main {
   overflow-x: auto;
 }
 
+#new-local,
 #layout {
   flex: none;
   width: 34px;
@@ -421,13 +439,20 @@ main {
   position: relative;
 }
 
+/* Empty view: a hint and a way to start without a saved session. */
 #empty {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
-  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   color: var(--muted);
+}
+
+#empty p {
+  margin: 0;
 }
 
 .view {
@@ -1060,4 +1085,75 @@ dialog .buttons .grow {
 
 button.danger {
   color: var(--bad);
+}
+
+.file .kind {
+  flex: none;
+  color: var(--muted);
+}
+
+.file.dir .kind {
+  color: var(--accent);
+}
+
+/* Terminal with the stats bar under it. */
+.term-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.stats-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 4px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats-bar[hidden],
+.stats-bar .stat[hidden],
+.stats-bar .meter[hidden] {
+  display: none;
+}
+
+.stats-bar .stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.stats-bar .value {
+  color: var(--text);
+  white-space: pre;
+}
+
+.stats-bar .meter {
+  width: 42px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.stats-bar .fill {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+  transition: width 0.4s;
+}
+
+.stats-bar .meter[data-level='mid'] .fill {
+  background: var(--warn);
+}
+
+.stats-bar .meter[data-level='high'] .fill {
+  background: var(--bad);
 }

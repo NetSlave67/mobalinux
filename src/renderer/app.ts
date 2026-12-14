@@ -1,4 +1,5 @@
-import { importSessions, openExport, openPasswords } from './passwords';
+import { createStatsBar, type StatsBar } from './stats-bar';
+import { askMasterOnFirstRun, importSessions, openExport, openPasswords } from './passwords';
 import '@xterm/xterm/css/xterm.css';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -9,8 +10,8 @@ import { addTab, initLayoutButton, tabs } from './tabs';
 import { createFilePanel } from './files';
 import { listenForPrompts } from './prompts';
 import { onAppearance, terminalTheme } from './appearance';
-import { icon, PROTOCOL_LABELS } from './icons';
-import { loadSettings, openSettings } from './settings';
+import { icon, PROTOCOL_LABELS, iconButton, labelled, type IconName } from './icons';
+import { loadSettings, openSettings, settings } from './settings';
 
 let config: Config = { groups: [], sessions: [], vpns: [] };
 const vpnState = new Map<string, VpnStatus>();
@@ -267,15 +268,13 @@ function confirmDelete(what: string, fn: () => Promise<void>): void {
 
 /* ---------- Sidebar ---------- */
 
-function actions(...buttons: [string, string, () => void][]): HTMLElement {
+function actions(...buttons: [IconName, string, () => void][]): HTMLElement {
   return h(
     'span',
     { className: 'actions' },
-    ...buttons.map(([label, title, fn]) => {
-      const b = h('button', { className: 'icon', textContent: label, title });
-      b.onclick = (e) => (e.stopPropagation(), fn());
-      return b;
-    }),
+    ...buttons.map(([name, title, fn]) =>
+      iconButton(name, title, (e) => (e.stopPropagation(), fn())),
+    ),
   );
 }
 
@@ -381,8 +380,8 @@ function sessionRow(s: Session): HTMLElement {
     proto,
     h('span', { className: 'name', textContent: s.name }),
     actions(
-      ['✎', 'Edit', () => editSession(s.id)],
-      ['×', 'Delete', () => confirmDelete(s.name, () => moba.deleteSession(s.id))],
+      ['edit', 'Edit', () => editSession(s.id)],
+      ['trash', 'Delete', () => confirmDelete(s.name, () => moba.deleteSession(s.id))],
     ),
   );
   row.onclick = (e) => {
@@ -409,7 +408,7 @@ function groupNode(
   title: string,
   sessions: Session[],
   forceOpen: boolean,
-  buttons: [string, string, () => void][],
+  buttons: [IconName, string, () => void][],
 ): HTMLElement {
   const open = forceOpen || !collapsedGroups.has(id);
   const ids = sessions.map((s) => s.id);
@@ -479,9 +478,9 @@ function renderTree(): void {
     const vpn = vpnName(g.vpnId);
     nodes.push(
       groupNode(g.id, g.name + (vpn ? ` · ${vpn}` : ''), sessions, !!q, [
-        ['+', 'Add session', () => editSession(undefined, g.id)],
-        ['✎', 'Edit', () => editGroup(g.id)],
-        ['×', 'Delete', () => confirmDelete(`group ${g.name}`, () => moba.deleteGroup(g.id))],
+        ['plus', 'Add session', () => editSession(undefined, g.id)],
+        ['edit', 'Edit', () => editGroup(g.id)],
+        ['trash', 'Delete', () => confirmDelete(`group ${g.name}`, () => moba.deleteGroup(g.id))],
       ]),
     );
   }
@@ -544,8 +543,8 @@ function renderVpns(): void {
         h('span', { className: 'name', textContent: v.name }),
         h('span', { className: 'tag', textContent: v.kind === 'wireguard' ? 'wg' : 'ovpn' }),
         actions(
-          ['✎', 'Edit', () => editVpn(v.id)],
-          ['×', 'Delete', () => confirmDelete(`VPN ${v.name}`, () => moba.deleteVpn(v.id))],
+          ['edit', 'Edit', () => editVpn(v.id)],
+          ['trash', 'Delete', () => confirmDelete(`VPN ${v.name}`, () => moba.deleteVpn(v.id))],
         ),
         toggle,
       );
@@ -601,10 +600,21 @@ const exitHandlers = new Map<string, (reason: string) => void>();
 moba.onSshExit((id, reason) => exitHandlers.get(id)?.(reason));
 const stallHandlers = new Map<string, (stalled: boolean) => void>();
 moba.onSshStall((id, stalled) => stallHandlers.get(id)?.(stalled));
+const statsBars = new Map<string, StatsBar>();
+moba.onSshStats((id, stats) => statsBars.get(id)?.update(stats));
 
-/** SSH or Telnet terminal tab. SSH tabs also get the file panel. */
-async function openTerminal(s: Session): Promise<void> {
-  const ssh = s.protocol === 'ssh';
+let localCount = 0;
+
+/** A terminal on this computer, no saved session needed. */
+function openLocalTerminal(): Promise<void> {
+  localCount++;
+  return openTerminal('local');
+}
+
+/** SSH, Telnet or local terminal tab. SSH tabs also get the file panel. */
+async function openTerminal(s: Session | 'local'): Promise<void> {
+  const local = s === 'local';
+  const ssh = !local && s.protocol === 'ssh';
   const term = new Terminal({ cursorBlink: true });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -616,6 +626,7 @@ async function openTerminal(s: Session): Promise<void> {
     if (container.offsetParent) fit.fit();
   });
   const files = ssh ? createFilePanel(`${s.username ? `${s.username}@` : ''}${s.host}`) : undefined;
+  const title = local ? (localCount > 1 ? `Local ${localCount}` : 'Local') : s.name;
   const refit = (): void => void requestAnimationFrame(() => container.offsetParent && fit.fit());
   if (files) files.onLayout = refit;
   const stallNote = h('div', {
@@ -624,11 +635,12 @@ async function openTerminal(s: Session): Promise<void> {
     textContent: 'No reply from the server, waiting…',
     title: 'The session stays open and carries on when the server answers again.',
   });
+  const statsBar = ssh ? createStatsBar() : undefined;
   const layout = h(
     'div',
     { className: 'ssh-body' },
     ...(files ? [files.el] : []),
-    container,
+    h('div', { className: 'term-col' }, container, ...(statsBar ? [statsBar.el] : [])),
     stallNote,
   );
   const setStalled = (stalled: boolean): void => {
@@ -639,7 +651,7 @@ async function openTerminal(s: Session): Promise<void> {
   let tabId: string | undefined;
   let state: 'connecting' | 'connected' | 'closed' = 'connecting';
   const observer = new ResizeObserver(refit);
-  const tab = addTab(s.name, layout, {
+  const tab = addTab(title, layout, {
     onShow: () => requestAnimationFrame(() => (fit.fit(), term.focus())),
     onClose: () => {
       observer.disconnect();
@@ -649,6 +661,7 @@ async function openTerminal(s: Session): Promise<void> {
         terminals.delete(tabId);
         exitHandlers.delete(tabId);
         stallHandlers.delete(tabId);
+        statsBars.delete(tabId);
       }
       term.dispose();
     },
@@ -665,21 +678,31 @@ async function openTerminal(s: Session): Promise<void> {
 
   const start = async (): Promise<void> => {
     state = 'connecting';
-    const port = s.port ?? DEFAULT_PORTS[s.protocol];
-    const who = `${s.username ? `${s.username}@` : ''}${s.host}:${port}`;
-    term.write(`\x1b[2m${tabId ? 'Reconnecting' : 'Connecting'} to ${who}…\x1b[0m\r\n`);
+    if (!local) {
+      const port = s.port ?? DEFAULT_PORTS[s.protocol];
+      const who = `${s.username ? `${s.username}@` : ''}${s.host}:${port}`;
+      term.write(`\x1b[2m${tabId ? 'Reconnecting' : 'Connecting'} to ${who}…\x1b[0m\r\n`);
+    }
     try {
-      const id = ssh
-        ? await connectSsh(s, term, tabId)
-        : await moba.telnetOpen(s.id, term.cols, term.rows, tabId);
+      const id = local
+        ? await moba.localOpen(term.cols, term.rows, tabId)
+        : ssh
+          ? await connectSsh(s, term, tabId)
+          : await moba.telnetOpen(s.id, term.cols, term.rows, tabId);
       if (!tabs.includes(tab)) return moba.sshClose(id);
       tabId = id;
       terminals.set(id, term);
       stallHandlers.set(id, setStalled);
+      if (statsBar && settings().serverStats) {
+        statsBars.set(id, statsBar);
+        moba.sshStats(id, true);
+      }
       exitHandlers.set(id, (reason) => {
         state = 'closed';
         setStalled(false);
-        term.write(`\r\n\x1b[33m[${reason}]\x1b[0m \x1b[2mPress Enter to reconnect.\x1b[0m\r\n`);
+        statsBar?.update(null);
+        const again = local ? 'start a new shell' : 'reconnect';
+        term.write(`\r\n\x1b[33m[${reason}]\x1b[0m \x1b[2mPress Enter to ${again}.\x1b[0m\r\n`);
       });
       state = 'connected';
       moba.sshResize(id, term.cols, term.rows);
@@ -699,11 +722,8 @@ async function openWeb(s: Session): Promise<void> {
   view.setAttribute('partition', partition);
   view.setAttribute('src', url);
   const address = h('input', { value: url, spellcheck: false });
-  const btn = (label: string, title: string, fn: () => void): HTMLButtonElement => {
-    const b = h('button', { textContent: label, title });
-    b.onclick = fn;
-    return b;
-  };
+  const btn = (name: IconName, title: string, fn: () => void): HTMLButtonElement =>
+    iconButton(name, title, fn, 16);
   address.onkeydown = (e) => {
     if (e.key !== 'Enter') return;
     const v = address.value.trim();
@@ -720,9 +740,9 @@ async function openWeb(s: Session): Promise<void> {
   const bar = h(
     'div',
     { className: 'web-bar' },
-    btn('‹', 'Back', () => view.canGoBack() && view.goBack()),
-    btn('›', 'Forward', () => view.canGoForward() && view.goForward()),
-    btn('↻', 'Reload', () => view.reload()),
+    btn('back', 'Back', () => view.canGoBack() && view.goBack()),
+    btn('forward', 'Forward', () => view.canGoForward() && view.goForward()),
+    btn('reload', 'Reload', () => view.reload()),
     address,
   );
   const wrap = h(
@@ -793,6 +813,24 @@ async function open(s: Session): Promise<void> {
 
 /* ---------- Boot ---------- */
 
+labelled($('#add-session'), 'plus', 'Session', 12);
+labelled($('#add-group'), 'plus', 'Group', 12);
+labelled($('#add-vpn'), 'plus', 'VPN', 12);
+$('#settings').replaceChildren(icon('gear', 16));
+$('#new-local').replaceChildren(icon('plus', 16));
+labelled($('#empty-local'), 'terminal', 'Open a local terminal', 14);
+$('#new-local').onclick = $('#empty-local').onclick = () => void openLocalTerminal();
+// Ctrl+Shift+T opens a local terminal from anywhere, even while a terminal has focus.
+addEventListener(
+  'keydown',
+  (e) => {
+    if (!e.ctrlKey || !e.shiftKey || e.altKey || e.code !== 'KeyT') return;
+    e.preventDefault();
+    e.stopPropagation();
+    void openLocalTerminal();
+  },
+  true,
+);
 $('#add-session').onclick = () => editSession();
 $('#add-group').onclick = () => editGroup();
 $('#add-vpn').onclick = () => editVpn();
@@ -823,4 +861,5 @@ void (async () => {
   await loadSettings();
   for (const s of await moba.vpnStatus()) vpnState.set(s.id, s);
   await refresh();
+  await askMasterOnFirstRun();
 })();

@@ -7,6 +7,12 @@ inside the app.
 - **SSH**: tabbed terminals (xterm.js), password, key or agent auth, host-key pinning.
   Sessions ride out slow or silent links: a tab shows "waiting" instead of hanging up,
   and only gives up after five minutes without a word from a server that normally answers.
+- **Local terminal**: a shell on this computer in a tab, no saved session needed (the `+` at
+  the end of the tab bar, or Ctrl+Shift+T).
+- **Server stats**: CPU, memory, disk, network, load and uptime under SSH terminals to
+  Linux servers and MikroTik routers. Linux is read from `/proc` by one long-running
+  command every 3 s (no new login per sample); RouterOS through `/system resource print`
+  every 10 s. Other devices are left alone. Can be turned off in Settings.
 - **Split view**: show two terminals side by side, stacked, or four in a grid (the button
   at the end of the tab bar, or right-click a tab). Clicking a tab puts it in the focused pane.
   A dropped session says why and reconnects when you press Enter.
@@ -33,7 +39,8 @@ inside the app.
   app remembers, and filtering opens everything that matches. **Select** (or Ctrl+click,
   Shift+click for a range) picks several sessions to delete at once, saved passwords
   included.
-- **Passwords**: kept in your desktop keyring, or, once you set a master password, in an
+- **Passwords**: MobaLinux offers a master password on first start. Without one, passwords
+  are kept in your desktop keyring; with one, in an
   encrypted vault (scrypt + AES-256-GCM) that MobaLinux unlocks once per run. The
   Passwords screen (gear menu) shows, copies and changes them after asking for the master
   password again. A forgotten master password can't be recovered.
