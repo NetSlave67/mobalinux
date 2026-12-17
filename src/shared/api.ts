@@ -1,6 +1,7 @@
 import type {
   Config,
   EditorChoice,
+  InstallPlan,
   Group,
   RemoteEntry,
   ServerStats,
@@ -69,7 +70,11 @@ export interface MobaApi {
   deleteSession(id: string): Promise<void>;
   /** Deletes several sessions and their saved passwords. */
   deleteSessions(ids: string[]): Promise<void>;
-  saveVpn(v: Input<VpnProfile>): Promise<VpnProfile>;
+  /** L2TP secrets: undefined keeps the saved one, null removes it. */
+  saveVpn(
+    v: Input<VpnProfile>,
+    secrets?: { password?: string | null; psk?: string | null },
+  ): Promise<VpnProfile>;
   deleteVpn(id: string): Promise<void>;
   pickFile(title: string): Promise<string | undefined>;
 
@@ -91,6 +96,11 @@ export interface MobaApi {
   ): Promise<string>;
   /** A shell on this computer; shares the terminal calls below. */
   localOpen(cols: number, rows: number, tabId?: string): Promise<string>;
+
+  /** What installing a missing feature's packages would run. */
+  installPlan(feature: string): Promise<InstallPlan>;
+  /** Installs them, asking for the admin password. */
+  installPackages(feature: string): Promise<void>;
   sshWrite(tabId: string, data: string): void;
   sshResize(tabId: string, cols: number, rows: number): void;
   sshClose(tabId: string): void;

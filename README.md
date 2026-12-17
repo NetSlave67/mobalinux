@@ -46,7 +46,7 @@ inside the app.
   password again. A forgotten master password can't be recovered.
 - **Export and import**: groups and sessions to a file, for backups or another computer.
   With passwords included, the whole file is encrypted with a password you choose.
-- **App-scoped VPNs**: WireGuard and OpenVPN tunnels that only MobaLinux uses. Your
+- **App-scoped VPNs**: WireGuard, OpenVPN and L2TP (with or without IPsec) tunnels that only MobaLinux uses. Your
   system routes, DNS and other apps are never touched.
 
 ## Install
@@ -61,19 +61,37 @@ Grab a build from the [Releases page](https://github.com/NetSlave67/mobalinux/re
 
 ### Optional runtime tools
 
-| Feature   | Needs                                            | Debian / Ubuntu                  | Arch                             |
-| --------- | ------------------------------------------------ | -------------------------------- | -------------------------------- |
-| RDP       | FreeRDP 3                                        | `freerdp3-x11` or `freerdp3-sdl` | `freerdp`                        |
-| WireGuard | `wireproxy` (bundled in release builds)          | —                                | `wireproxy` (AUR) if not bundled |
-| OpenVPN   | `openvpn`, `slirp4netns`, `unshare` (util-linux) | `openvpn slirp4netns uidmap`     | `openvpn slirp4netns`            |
+You don't have to install these up front. The `.deb` brings the RDP, OpenVPN and keyring
+tools along by default. Whenever a feature needs something that's missing, MobaLinux shows
+the exact install command and an **Install** button, which asks for your admin password and
+runs your package manager (apt, pacman, dnf or zypper), then tries again.
+
+| Feature   | Needs                                                         | Debian / Ubuntu                                               | Arch                                |
+| --------- | ------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------- |
+| RDP       | FreeRDP 3                                                     | `freerdp3-x11` or `freerdp3-sdl`                              | `freerdp`                           |
+| WireGuard | `wireproxy` (bundled in release builds)                       | —                                                             | `wireproxy` (AUR) if not bundled    |
+| OpenVPN   | `openvpn`, `slirp4netns`, `unshare` (util-linux)              | `openvpn slirp4netns uidmap`                                  | `openvpn slirp4netns`               |
+| L2TP      | `xl2tpd`, `pppd`, `slirp4netns`, polkit; strongSwan for IPsec | `xl2tpd ppp slirp4netns strongswan-swanctl strongswan-charon` | `xl2tpd ppp slirp4netns strongswan` |
 
 OpenVPN needs unprivileged user namespaces, which are on by default on current Ubuntu,
 Debian and Arch kernels. On Ubuntu 24.04+ AppArmor may restrict them; see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#troubleshooting).
 
+L2TP is different: pppd and IPsec need root, so bringing an L2TP VPN up asks for your
+admin password (polkit). The tunnel still runs in a private network namespace, so your
+system routes, DNS and firewall stay untouched and only MobaLinux uses it. The password
+and pre-shared key are kept in the keyring like session passwords. Only IKEv1 with a
+pre-shared key is supported for IPsec (what most routers and Windows servers offer).
+
+Some releases don't package everything: FreeRDP 3 is only in bookworm-backports on Debian 12
+and missing on Ubuntu 22.04, and current Fedora no longer ships xl2tpd. On Debian and
+Ubuntu, installing strongSwan or xl2tpd also enables their system services; MobaLinux
+doesn't use them and runs its own copies inside the tunnel's namespace.
+
 ## Using it
 
-1. **+ VPN**: pick a WireGuard `.conf` or OpenVPN `.ovpn` file.
+1. **+ VPN**: pick a WireGuard `.conf` or OpenVPN `.ovpn` file, or enter an L2TP server,
+   username, password and (for IPsec) pre-shared key.
 2. **+ Group**: name it after the site and choose its VPN (or Direct).
 3. **+ Session** (or **+** on a group): SSH, Telnet, RDP or Web. Sessions inherit the group's VPN
    unless you pick another one.

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VpnProfile } from '../../shared/types';
 import type { Launcher, Tunnel } from './manager';
+import { missingError } from '../packages';
 import { runUntilReady, which } from './process';
 
 export const GUEST_IP = '10.0.2.100';
@@ -75,7 +76,7 @@ export function hostfwdRequest(hostPort: number): string {
   });
 }
 
-function slirpCall(apiSocket: string, request: string): Promise<void> {
+export function slirpCall(apiSocket: string, request: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const sock = net.connect(apiSocket, () => sock.end(request));
     let out = '';
@@ -112,7 +113,7 @@ export interface OpenvpnOptions {
 export function createOpenvpnLauncher(opts: OpenvpnOptions): Launcher {
   return async (profile: VpnProfile, port: number): Promise<Tunnel> => {
     for (const tool of ['unshare', 'slirp4netns', 'openvpn']) {
-      if (!which(tool, opts.binDirs)) throw new Error(`${tool} is not installed (see README)`);
+      if (!which(tool, opts.binDirs)) throw missingError('openvpn', `${tool} is not installed.`);
     }
     const dir = mkdtempSync(join(tmpdir(), 'mobalinux-ovpn-'));
     const resolv = join(dir, 'resolv.conf');

@@ -13,8 +13,10 @@ import { LocalShell } from './local-shell';
 import { detectEditors, launchEditor } from './editors';
 import { installedMonoFonts } from './fonts';
 import { which } from './vpn/process';
-import type { Settings } from '../shared/types';
+import { vpnSecretId, type Settings, type VpnSecret } from '../shared/types';
+
 import { findFreerdp, launchRdp, rdpArgs } from './rdp';
+import { bundle, install, installPlan, missingError, PACKAGES, type Feature } from './packages';
 import { Store } from './store';
 import { Secrets } from './secrets';
 import { Vault } from './vault';
@@ -22,10 +24,11 @@ import { Credentials } from './credentials';
 import { WrongPassword } from './sealed';
 import { isEncrypted, readExport, writeExport, type Bundle } from './transfer';
 import { readFile, writeFile } from 'node:fs/promises';
-import { validateSession } from '../shared/validate';
+import { validateSession, validateVpn } from '../shared/validate';
 import { VpnManager } from './vpn/manager';
 import { createWireguardLauncher } from './vpn/wireguard';
 import { createOpenvpnLauncher } from './vpn/openvpn';
+import { createL2tpLauncher } from './vpn/l2tp';
 
 if (process.env.MOBALINUX_DATA_DIR) app.setPath('userData', process.env.MOBALINUX_DATA_DIR);
 
@@ -48,12 +51,15 @@ const vault = new Vault(join(app.getPath('userData'), 'vault.json'), (retry) =>
 const credentials = new Credentials(secrets, vault);
 
 const binDirs = [join(process.resourcesPath, 'bin'), join(app.getAppPath(), 'vendor/bin')];
+const socksScript = join(__dirname, 'socks-server.cjs').replace('app.asar', 'app.asar.unpacked');
 const vpn = new VpnManager({
   wireguard: createWireguardLauncher(binDirs),
-  openvpn: createOpenvpnLauncher({
+  openvpn: createOpenvpnLauncher({ nodePath: process.execPath, socksScript, binDirs }),
+  l2tp: createL2tpLauncher({
     nodePath: process.execPath,
-    socksScript: join(__dirname, 'socks-server.cjs').replace('app.asar', 'app.asar.unpacked'),
-    binDirs,
+    socksScript,
+    secret: (id) => credentials.get(id),
+    log: (message) => log.write('vpn', message),
   }),
 });
 
@@ -154,9 +160,42 @@ function registerIpc(): void {
     for (const id of ids) if (store.hasPassword(id)) await credentials.delete(id);
     store.deleteSessions(ids);
   });
-  handle('vpn:save', (v: Parameters<Store['saveVpn']>[0]) => store.saveVpn(v));
+  /** L2TP secrets: undefined keeps the saved one, null removes it. */
+  handle(
+    'vpn:save',
+    async (
+      v: Parameters<Store['saveVpn']>[0],
+      secrets?: Partial<Record<VpnSecret, string | null>>,
+    ) => {
+      validateVpn({ ...v, server: v.server?.trim() });
+      const id = v.id ?? randomUUID();
+      if (v.kind === 'l2tp') {
+        const has = (which: VpnSecret): boolean =>
+          secrets?.[which] === undefined
+            ? store.passwordIds().includes(vpnSecretId(id, which))
+            : !!secrets[which];
+        if (!has('password')) throw new Error('A password is required');
+        if (v.ipsec && !has('psk')) throw new Error('A pre-shared key is required for L2TP/IPsec');
+      }
+      const all: Partial<Record<VpnSecret, string | null>> =
+        v.kind === 'l2tp' ? { ...secrets } : { password: null, psk: null };
+      if (v.kind === 'l2tp' && !v.ipsec) all.psk = null;
+      for (const which of ['password', 'psk'] as const) {
+        const value = all[which];
+        const key = vpnSecretId(id, which);
+        if (value) await credentials.set(key, `${v.name} (VPN ${which})`, value);
+        else if (value === null && store.passwordIds().includes(key)) await credentials.delete(key);
+        if (value !== undefined) store.setHasPassword(key, !!value);
+      }
+      return store.saveVpn({ ...v, id });
+    },
+  );
   handle('vpn:delete', async (id: string) => {
     await vpn.down(id);
+    for (const which of ['password', 'psk'] as const) {
+      const key = vpnSecretId(id, which);
+      if (store.passwordIds().includes(key)) await credentials.delete(key);
+    }
     store.deleteVpn(id);
   });
   handle('file:pick', async (title: string) => {
@@ -322,12 +361,26 @@ function registerIpc(): void {
     externalEdits.edit(tabId, () => remoteFs(tabId), remotePath),
   );
 
+  const feature = (f: string): Feature => {
+    if (!Object.hasOwn(PACKAGES, f)) throw new Error('Unknown feature');
+    return f as Feature;
+  };
+  handle('packages:plan', (f: string) => installPlan(bundle(feature(f))));
+  handle('packages:install', async (f: string) => {
+    const features = bundle(feature(f));
+    log.write('install', `installing packages for ${features.join(', ')}`);
+    try {
+      await install(features, { log: (line) => log.write('install', line) });
+    } catch (err) {
+      log.write('install', `failed: ${(err as Error).message}`);
+      throw err;
+    }
+    log.write('install', 'done');
+  });
+
   handle('rdp:open', async (sessionId: string) => {
     const bin = findFreerdp();
-    if (!bin)
-      throw new Error(
-        'FreeRDP 3 not found. Install freerdp (Arch) or freerdp3-x11 (Debian/Ubuntu).',
-      );
+    if (!bin) throw missingError('rdp', 'FreeRDP 3 is not installed.');
     const s = store.session(sessionId);
     const child = launchRdp(
       bin,
@@ -504,7 +557,8 @@ function registerPasswordIpc(handle: Handle): void {
     try {
       return store.session(id).name;
     } catch {
-      return id;
+      const v = store.config().vpns.find((x) => id.startsWith(`vpn-${x.id}-`));
+      return v ? `${v.name} (VPN ${id.slice(id.lastIndexOf('-') + 1)})` : id;
     }
   };
   const status = () => ({
@@ -558,7 +612,8 @@ function registerPasswordIpc(handle: Handle): void {
       if (opts.passwords) {
         if (credentials.protectedByMaster()) await credentials.verifyMaster(opts.master ?? '');
         bundle.passwords = {};
-        for (const id of store.passwordIds()) {
+        const sessions = new Set(items.sessions.map((s) => s.id));
+        for (const id of store.passwordIds().filter((x) => sessions.has(x))) {
           const pw = await credentials.get(id);
           if (pw !== undefined) bundle.passwords[id] = pw;
         }

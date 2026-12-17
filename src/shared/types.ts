@@ -1,6 +1,6 @@
 export type Protocol = 'ssh' | 'telnet' | 'rdp' | 'web';
 export const PROTOCOLS: readonly Protocol[] = ['ssh', 'telnet', 'rdp', 'web'];
-export type VpnKind = 'wireguard' | 'openvpn';
+export type VpnKind = 'wireguard' | 'openvpn' | 'l2tp';
 export type VpnState = 'down' | 'connecting' | 'up' | 'error';
 
 export interface Group {
@@ -28,8 +28,22 @@ export interface VpnProfile {
   id: string;
   name: string;
   kind: VpnKind;
+  /** WireGuard and OpenVPN: the config file. Empty for L2TP. */
   configPath: string;
+  /** L2TP: server name or address. */
+  server?: string;
+  /** L2TP: PPP username. */
+  username?: string;
+  /** L2TP: protect the tunnel with IPsec (pre-shared key). False means plain L2TP. */
+  ipsec?: boolean;
+  /** L2TP: a password / pre-shared key is saved (keyring or vault), set by the main process. */
+  hasPassword?: boolean;
+  hasPsk?: boolean;
 }
+
+/** Keyring/vault ids for an L2TP profile's secrets. */
+export type VpnSecret = 'password' | 'psk';
+export const vpnSecretId = (vpnId: string, which: VpnSecret): string => `vpn-${vpnId}-${which}`;
 
 export interface Config {
   groups: Group[];
@@ -112,4 +126,15 @@ export const DEFAULT_SETTINGS: Settings = {
 export interface EditorChoice {
   label: string;
   command: string;
+}
+
+/** System packages MobaLinux can install for a feature (see src/main/packages.ts). */
+export interface InstallPlan {
+  feature: string;
+  /** What it is for, e.g. "FreeRDP 3 (RDP sessions)". */
+  name: string;
+  /** The command that will run, shown first; absent when it can't be installed from here. */
+  command?: string;
+  /** Why it can't be installed from here. */
+  manual?: string;
 }

@@ -61,4 +61,21 @@ describe('validateVpn', () => {
     expect(() => validateVpn({ ...ok, kind: 'ipsec' as never })).toThrow(/type/);
     expect(() => validateVpn({ ...ok, configPath: 'office.conf' })).toThrow(/absolute/);
   });
+
+  it('needs a server and username for L2TP, not a config file', () => {
+    const ok = {
+      name: 'office',
+      kind: 'l2tp' as const,
+      configPath: '',
+      server: 'vpn.example.com',
+      username: 'alice',
+      ipsec: true,
+    };
+    expect(() => validateVpn(ok)).not.toThrow();
+    expect(() => validateVpn({ ...ok, server: '203.0.113.7' })).not.toThrow();
+    expect(() => validateVpn({ ...ok, server: '' })).toThrow(/server/);
+    expect(() => validateVpn({ ...ok, server: 'a b; rm' })).toThrow(/server/);
+    expect(() => validateVpn({ ...ok, username: '' })).toThrow(/sername/);
+    expect(() => validateVpn({ ...ok, username: 'a\nb' })).toThrow(/sername/);
+  });
 });

@@ -36,6 +36,12 @@ export function validateSession(s: Partial<Session>): void {
 
 export function validateVpn(v: Partial<VpnProfile>): void {
   if (!v.name?.trim()) fail('VPN name is required');
-  if (v.kind !== 'wireguard' && v.kind !== 'openvpn') fail('VPN type must be WireGuard or OpenVPN');
-  if (!v.configPath?.startsWith('/')) fail('VPN config must be an absolute path');
+  if (v.kind !== 'wireguard' && v.kind !== 'openvpn' && v.kind !== 'l2tp') {
+    fail('VPN type must be WireGuard, OpenVPN or L2TP');
+  }
+  if (v.kind === 'l2tp') {
+    if (!v.server || !HOST.test(v.server)) fail('A valid L2TP server name or address is required');
+    if (!v.username?.trim()) fail('L2TP username is required');
+    if (/[\n\r]/.test(v.username)) fail('Username must be one line');
+  } else if (!v.configPath?.startsWith('/')) fail('VPN config must be an absolute path');
 }

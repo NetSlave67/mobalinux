@@ -57,7 +57,7 @@ describe('Secrets', () => {
 
   it('explains how to fix a missing secret-tool', async () => {
     const missing = new Secrets(join(dir, 'does-not-exist'));
-    await expect(missing.set('s1', 'x', 'y')).rejects.toThrow(/libsecret/);
+    await expect(missing.set('s1', 'x', 'y')).rejects.toThrow(/secret-tool.*\[install:keyring\]/s);
   });
 
   it('surfaces keyring errors', async () => {

@@ -12,7 +12,10 @@ function fakeTunnel() {
 
 function setup(launch: Launcher) {
   let port = 40000;
-  const mgr = new VpnManager({ wireguard: launch, openvpn: launch }, async () => ++port);
+  const mgr = new VpnManager(
+    { wireguard: launch, openvpn: launch, l2tp: launch },
+    async () => ++port,
+  );
   const events: VpnStatus[] = [];
   mgr.on('status', (s) => events.push(s));
   return { mgr, events };

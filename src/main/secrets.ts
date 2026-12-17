@@ -2,11 +2,11 @@
 // through the freedesktop Secret Service, never in config.json. secret-tool ships with
 // libsecret, which every desktop that has a keyring already installs.
 import { execFile } from 'node:child_process';
+import { missingError } from './packages';
 
 const MISSING =
-  'Saving passwords needs secret-tool and a running keyring. ' +
-  'Install libsecret-tools (Debian/Ubuntu) or libsecret (Arch), or leave the password ' +
-  'empty and you will be asked for it when connecting.';
+  'Saving passwords needs secret-tool and a running keyring. Install it, or leave the ' +
+  'password empty and you will be asked for it when connecting.';
 
 export class Secrets {
   constructor(private readonly bin = 'secret-tool') {}
@@ -16,7 +16,7 @@ export class Secrets {
       const child = execFile(this.bin, args, { timeout: 60_000 }, (err, stdout, stderr) => {
         if (!err) return resolve(stdout);
         const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT') return reject(new Error(MISSING));
+        if (code === 'ENOENT') return reject(missingError('keyring', MISSING));
         reject(new Error(`Keyring: ${stderr.trim() || err.message}`));
       });
       child.stdin?.end(input ?? '');

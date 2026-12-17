@@ -39,7 +39,15 @@ deb:
       libgbm1,
       libasound2,
     ]
-  recommends: [libsecret-tools, freerdp3-x11, openvpn, slirp4netns, uidmap]
+  # Installed with the app by default. Not the L2TP tools: Debian starts xl2tpd and strongSwan
+  # as system services on install, so those are only suggested, and the app offers to install
+  # them when an L2TP VPN is first used.
+  recommends: [libsecret-tools, freerdp3-x11, openvpn, slirp4netns, uidmap, pkexec]
+  fpm:
+    - --deb-suggests=xl2tpd
+    - --deb-suggests=ppp
+    - --deb-suggests=strongswan-swanctl
+    - --deb-suggests=strongswan-charon
 # electron-builder's default Arch dependency list is stale (it names http-parser, which Arch
 # dropped). Electron bundles its own ffmpeg, re2 etc., so list only what it really links to.
 pacman:
@@ -57,3 +65,5 @@ pacman:
       xdg-utils,
       libsecret,
     ]
+# No optional dependencies for Arch: fpm 1.17 drops --pacman-optional-depends. The app
+# offers to install what a feature needs instead.

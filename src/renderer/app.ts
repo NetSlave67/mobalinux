@@ -3,9 +3,9 @@ import { askMasterOnFirstRun, importSessions, openExport, openPasswords } from '
 import '@xterm/xterm/css/xterm.css';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import type { Config, Session, VpnStatus } from '../shared/types';
+import type { Config, Session, VpnProfile, VpnStatus } from '../shared/types';
 import { DEFAULT_PORTS } from '../shared/types';
-import { $, errorText, guard, h, moba, showMenu, toast } from './dom';
+import { $, errorText, guard, h, moba, offerInstall, showMenu, toast } from './dom';
 import { addTab, initLayoutButton, tabs } from './tabs';
 import { createFilePanel } from './files';
 import { listenForPrompts } from './prompts';
@@ -23,8 +23,8 @@ interface Field {
   label: string;
   type?: 'text' | 'number' | 'password' | 'select' | 'file';
   options?: [string, string][];
-  /** Only shown when the protocol field has one of these values. */
-  when?: string[];
+  /** Only shown when the protocol field has one of these values, or each named field has. */
+  when?: string[] | Record<string, string[]>;
   placeholder?: string;
   half?: boolean;
 }
@@ -71,20 +71,30 @@ function form(
     inputs.set(f.name, input);
     return h(
       'label',
-      { 'data-when': f.when?.join(' ') ?? '', className: f.half ? 'half' : '' },
+      {
+        'data-when': f.when
+          ? JSON.stringify(Array.isArray(f.when) ? { protocol: f.when } : f.when)
+          : '',
+        className: f.half ? 'half' : '',
+      },
       f.label,
       control,
     );
   });
 
   const sync = (): void => {
-    const proto = inputs.get('protocol')?.value;
     for (const l of labels) {
-      const when = l.dataset.when;
-      l.classList.toggle('hidden', !!when && !!proto && !when.split(' ').includes(proto));
+      const when = l.dataset.when ? (JSON.parse(l.dataset.when) as Record<string, string[]>) : {};
+      const shown = Object.entries(when).every(([name, allowed]) => {
+        const input = inputs.get(name);
+        return !input || allowed.includes(input.value);
+      });
+      l.classList.toggle('hidden', !shown);
     }
   };
-  inputs.get('protocol')?.addEventListener('change', sync);
+  for (const input of inputs.values()) {
+    if (input instanceof HTMLSelectElement) input.addEventListener('change', sync);
+  }
   sync();
 
   const cancel = h('button', { type: 'button', textContent: 'Cancel' });
@@ -114,6 +124,8 @@ function form(
       await refresh();
     } catch (err) {
       error.textContent = errorText(err);
+      // Installed what was missing: save again.
+      if (await offerInstall(err)) el.requestSubmit();
     }
   };
   dlg.replaceChildren(el);
@@ -236,6 +248,10 @@ function editSession(id?: string, groupId?: string): void {
 
 function editVpn(id?: string): void {
   const v = config.vpns.find((x) => x.id === id);
+  const l2tp = { kind: ['l2tp'] };
+  /** "-" clears a saved secret, empty keeps it. */
+  const secret = (value: string | undefined): string | null | undefined =>
+    value === '-' ? null : opt(value);
   form(
     v ? 'Edit VPN' : 'New VPN',
     [
@@ -247,18 +263,68 @@ function editVpn(id?: string): void {
         options: [
           ['wireguard', 'WireGuard (.conf)'],
           ['openvpn', 'OpenVPN (.ovpn)'],
+          ['l2tp', 'L2TP (asks for the admin password)'],
         ],
       },
-      { name: 'configPath', label: 'Config file', type: 'file' },
+      {
+        name: 'configPath',
+        label: 'Config file',
+        type: 'file',
+        when: { kind: ['wireguard', 'openvpn'] },
+      },
+      { name: 'server', label: 'Server', when: l2tp, placeholder: 'vpn.example.com' },
+      {
+        name: 'security',
+        label: 'Security',
+        type: 'select',
+        when: l2tp,
+        options: [
+          ['ipsec', 'L2TP/IPsec with pre-shared key'],
+          ['none', 'L2TP only (no encryption)'],
+        ],
+      },
+      { name: 'username', label: 'Username', when: l2tp, half: true },
+      {
+        name: 'password',
+        label: v?.hasPassword ? 'Password (saved; empty keeps it)' : 'Password',
+        type: 'password',
+        when: l2tp,
+        half: true,
+      },
+      {
+        name: 'psk',
+        label: v?.hasPsk ? 'Pre-shared key (saved; empty keeps it)' : 'Pre-shared key',
+        type: 'password',
+        when: { kind: ['l2tp'], security: ['ipsec'] },
+      },
     ],
-    { name: v?.name ?? '', kind: v?.kind ?? 'wireguard', configPath: v?.configPath ?? '' },
-    async (x) =>
-      void (await moba.saveVpn({
-        id: v?.id,
-        name: x.name,
-        kind: x.kind as 'wireguard' | 'openvpn',
-        configPath: x.configPath,
-      })),
+    {
+      name: v?.name ?? '',
+      kind: v?.kind ?? 'wireguard',
+      configPath: v?.configPath ?? '',
+      server: v?.server ?? '',
+      security: v && v.kind === 'l2tp' && !v.ipsec ? 'none' : 'ipsec',
+      username: v?.username ?? '',
+    },
+    async (x) => {
+      const kind = x.kind as VpnProfile['kind'];
+      if (kind !== 'l2tp') {
+        await moba.saveVpn({ id: v?.id, name: x.name, kind, configPath: x.configPath });
+        return;
+      }
+      await moba.saveVpn(
+        {
+          id: v?.id,
+          name: x.name,
+          kind,
+          configPath: '',
+          server: x.server,
+          username: x.username,
+          ipsec: x.security === 'ipsec',
+        },
+        { password: secret(x.password), psk: secret(x.psk) },
+      );
+    },
   );
 }
 
@@ -527,6 +593,12 @@ function renderTreeBar(): void {
   );
 }
 
+const VPN_TAGS: Record<VpnProfile['kind'], string> = {
+  wireguard: 'wg',
+  openvpn: 'ovpn',
+  l2tp: 'l2tp',
+};
+
 function renderVpns(): void {
   $('#vpns').replaceChildren(
     ...config.vpns.map((v) => {
@@ -538,10 +610,14 @@ function renderVpns(): void {
         void guard(() => (toggle.textContent === 'Up' ? moba.vpnUp(v.id) : moba.vpnDown(v.id)));
       return h(
         'li',
-        { className: 'row', title: vpnState.get(v.id)?.error ?? v.configPath, 'data-vpn': v.id },
+        {
+          className: 'row',
+          title: vpnState.get(v.id)?.error ?? (v.kind === 'l2tp' ? v.server : v.configPath),
+          'data-vpn': v.id,
+        },
         h('span', { className: `dot ${state}` }),
         h('span', { className: 'name', textContent: v.name }),
-        h('span', { className: 'tag', textContent: v.kind === 'wireguard' ? 'wg' : 'ovpn' }),
+        h('span', { className: 'tag', textContent: VPN_TAGS[v.kind] }),
         actions(
           ['edit', 'Edit', () => editVpn(v.id)],
           ['trash', 'Delete', () => confirmDelete(`VPN ${v.name}`, () => moba.deleteVpn(v.id))],
@@ -711,6 +787,7 @@ async function openTerminal(s: Session | 'local'): Promise<void> {
     } catch (err) {
       state = 'closed';
       term.write(`\x1b[31m${errorText(err)}\x1b[0m \x1b[2mPress Enter to retry.\x1b[0m\r\n`);
+      if (await offerInstall(err)) await start();
     }
   };
   await start();

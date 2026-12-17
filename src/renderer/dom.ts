@@ -31,18 +31,84 @@ export function toast(message: string, error = false): void {
   el.dataset.timer = String(setTimeout(() => (el.className = ''), error ? 6000 : 2500));
 }
 
-export const errorText = (err: unknown): string =>
-  String((err as Error)?.message ?? err).replace(
-    /^Error invoking remote method '[^']+': (Error: )?/,
-    '',
-  );
+const INSTALL_MARKER = /\s*\[install:([a-z]+)\]$/;
 
+export const errorText = (err: unknown): string =>
+  String((err as Error)?.message ?? err)
+    .replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+    .replace(INSTALL_MARKER, '');
+
+/** Runs fn; errors become a toast. A missing tool offers to install it, then runs fn again. */
 export async function guard(fn: () => Promise<unknown>): Promise<void> {
   try {
     await fn();
   } catch (err) {
+    if (await offerInstall(err)) return guard(fn);
     toast(errorText(err), true);
   }
+}
+
+/**
+ * When err says a tool is missing, asks whether to install its packages (with the admin
+ * password) and does so. Resolves true once they are installed.
+ */
+export async function offerInstall(err: unknown): Promise<boolean> {
+  const feature = INSTALL_MARKER.exec(String((err as Error)?.message ?? err))?.[1];
+  if (!feature) return false;
+  const plan = await moba.installPlan(feature);
+  // Its own dialog: the error may come from a form that is still open in #dialog.
+  const dlg = h('dialog', { className: 'install' });
+  const error = h('p', { className: 'error' });
+  const cancel = h('button', { type: 'button', textContent: plan.command ? 'Cancel' : 'Close' });
+  const go = h('button', { className: 'primary', textContent: 'Install' });
+  const form = h(
+    'form',
+    { method: 'dialog' },
+    h('h2', { textContent: `Install ${plan.name}?` }),
+    h('p', { textContent: errorText(err) }),
+    ...(plan.command
+      ? [
+          h('p', {
+            className: 'muted',
+            textContent: 'MobaLinux will run, after asking for your admin password:',
+          }),
+          h('code', { className: 'command', textContent: plan.command }),
+        ]
+      : [h('p', { className: 'warn', textContent: plan.manual ?? '' })]),
+    error,
+    h('div', { className: 'buttons' }, cancel, ...(plan.command ? [go] : [])),
+  );
+  dlg.append(form);
+  document.body.append(dlg);
+  return new Promise((resolve) => {
+    let installed = false;
+    cancel.onclick = () => dlg.close();
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      go.disabled = cancel.disabled = true;
+      go.textContent = 'Installing…';
+      error.textContent = '';
+      try {
+        await moba.installPackages(feature);
+        installed = true;
+        toast(`${plan.name}: installed`);
+        dlg.close();
+      } catch (e2) {
+        error.textContent = errorText(e2);
+        go.textContent = 'Try again';
+        go.disabled = cancel.disabled = false;
+      }
+    };
+    dlg.addEventListener(
+      'close',
+      () => {
+        dlg.remove();
+        resolve(installed);
+      },
+      { once: true },
+    );
+    dlg.showModal();
+  });
 }
 
 /** Single-line text prompt (window.prompt is not available in Electron). */

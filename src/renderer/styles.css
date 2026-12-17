@@ -1157,3 +1157,18 @@ button.danger {
 .stats-bar .meter[data-level='high'] .fill {
   background: var(--bad);
 }
+
+/* Install missing packages */
+dialog.install {
+  width: 520px;
+}
+
+dialog .command {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+  word-break: break-all;
+  user-select: text;
+}

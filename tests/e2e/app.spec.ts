@@ -41,8 +41,11 @@ function fakeSecretTool(): string {
   return bin;
 }
 
-/** firstRun: start like a new install; otherwise the master password question is skipped. */
-async function launch({ firstRun = false } = {}): Promise<void> {
+/**
+ * firstRun: start like a new install; otherwise the master password question is skipped.
+ * secretTool: a different secret-tool (e.g. a missing one).
+ */
+async function launch({ firstRun = false, secretTool = '' } = {}): Promise<void> {
   const config = join(dataDir, 'config.json');
   if (!firstRun && !existsSync(config)) writeFileSync(config, '{"askedMaster":true}');
   app = await electron.launch({
@@ -50,7 +53,7 @@ async function launch({ firstRun = false } = {}): Promise<void> {
     env: {
       ...process.env,
       MOBALINUX_DATA_DIR: dataDir,
-      MOBALINUX_SECRET_TOOL: fakeSecretTool(),
+      MOBALINUX_SECRET_TOOL: secretTool || fakeSecretTool(),
       MOBALINUX_HIDDEN: process.env.CI ? '' : '1',
       SSH_AUTH_SOCK: '',
       PATH: '/usr/bin:/bin',
@@ -1045,6 +1048,41 @@ test.describe('VPN', () => {
     await expect(page.locator('.group .row').first()).toHaveText(/^G/);
     await expect(page.locator('.group', { hasText: '·' })).toHaveCount(0);
   });
+
+  // Fills in and saves the form only: connecting would ask for the real admin password.
+  test('an L2TP VPN keeps its password and key in the keyring', async () => {
+    const secrets = () =>
+      readdirSync(dataDir).filter((f) => f.startsWith('secret-') && f.includes('vpn-'));
+    await page.click('#add-vpn');
+    const dlg = page.locator('dialog[open]');
+    await dlg.locator('[name="kind"]').selectOption('l2tp');
+    await expect(dlg.locator('[name="configPath"]')).toBeHidden();
+    await expect(dlg.locator('[name="psk"]')).toBeVisible();
+    await dlg.locator('[name="security"]').selectOption('none');
+    await expect(dlg.locator('[name="psk"]')).toBeHidden();
+    await dlg.locator('[name="security"]').selectOption('ipsec');
+
+    await fill({ name: 'branch', server: 'vpn.example.com', username: 'alice', password: 'pw' });
+    await expect(dlg.locator('.error')).toContainText('pre-shared key');
+    await fill({ psk: 'shared key' });
+    await expect(page.locator('#vpns li', { hasText: 'branch' })).toContainText('l2tp');
+    expect(secrets()).toHaveLength(2);
+
+    // Editing keeps the saved secrets; switching off IPsec drops the key.
+    await page.locator('#vpns li', { hasText: 'branch' }).hover();
+    await page.locator('#vpns li', { hasText: 'branch' }).getByTitle('Edit').click();
+    await expect(dlg).toContainText('Password (saved');
+    await expect(dlg.locator('[name="server"]')).toHaveValue('vpn.example.com');
+    await fill({ security: 'none' });
+    await expect(page.locator('dialog[open]')).toHaveCount(0);
+    expect(secrets()).toHaveLength(1);
+
+    page.once('dialog', (d) => d.accept());
+    await page.locator('#vpns li', { hasText: 'branch' }).hover();
+    await page.locator('#vpns li', { hasText: 'branch' }).getByTitle('Delete').click();
+    await expect(page.locator('#vpns li')).toHaveCount(0);
+    expect(secrets()).toHaveLength(0);
+  });
 });
 
 test('opens a local terminal without a saved session', async () => {
@@ -1065,6 +1103,23 @@ test('opens a local terminal without a saved session', async () => {
   await expect(page.locator('.view.active .xterm-rows')).toContainText(
     'Press Enter to start a new shell',
   );
+});
+
+// Only opens and cancels the dialog: Install would run the real package manager.
+test('offers to install a missing tool, showing the command first', async () => {
+  await app.close();
+  await launch({ secretTool: join(dataDir, 'missing', 'secret-tool') });
+  await page.click('#add-session');
+  await fill({ name: 'pw', protocol: 'ssh', host: '127.0.0.1', password: 'x' });
+  const install = page.locator('dialog.install[open]');
+  await expect(install).toContainText('Install saved passwords (secret-tool)?');
+  await expect(install).toContainText('sudo ');
+  await expect(install).not.toContainText('[install:');
+  await install.getByRole('button', { name: /Cancel|Close/ }).click();
+  await expect(install).toHaveCount(0);
+  // The session form is still open with the reason, so nothing typed is lost.
+  await expect(page.locator('#dialog .error')).toContainText('needs secret-tool');
+  await expect(page.locator('#dialog [name="name"]')).toHaveValue('pw');
 });
 
 test('asks about a master password on first start, once', async () => {

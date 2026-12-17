@@ -24,6 +24,8 @@ const api: MobaApi = {
 
   sshOpen: invoke('ssh:open'),
   localOpen: invoke('local:open'),
+  installPlan: invoke('packages:plan'),
+  installPackages: invoke('packages:install'),
   sshWrite: (tabId, data) => ipcRenderer.send('ssh:write', tabId, data),
   sshResize: (tabId, cols, rows) => ipcRenderer.send('ssh:resize', tabId, cols, rows),
   sshClose: (tabId) => ipcRenderer.send('ssh:close', tabId),

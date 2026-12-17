@@ -8,6 +8,7 @@ import {
   type Session,
   type Settings,
   type VpnProfile,
+  vpnSecretId,
 } from '../shared/types';
 import { validateGroup, validateSession, validateVpn } from '../shared/validate';
 
@@ -73,7 +74,11 @@ export class Store {
     return structuredClone({
       groups,
       sessions: sessions.map((s) => ({ ...s, hasPassword: this.data.passwords.includes(s.id) })),
-      vpns,
+      vpns: vpns.map((v) => ({
+        ...v,
+        hasPassword: this.data.passwords.includes(vpnSecretId(v.id, 'password')),
+        hasPsk: this.data.passwords.includes(vpnSecretId(v.id, 'psk')),
+      })),
     });
   }
 
@@ -177,14 +182,25 @@ export class Store {
   }
 
   saveVpn(input: Input<VpnProfile>): VpnProfile {
-    validateVpn(input);
-    const vpn = upsert(this.data.vpns, { ...input, name: input.name.trim() });
+    const clean = { ...input, name: input.name.trim() };
+    delete clean.hasPassword;
+    delete clean.hasPsk;
+    if (clean.kind === 'l2tp') {
+      clean.server = clean.server?.trim();
+      clean.configPath = '';
+    } else {
+      for (const k of ['server', 'username', 'ipsec'] as const) delete clean[k];
+    }
+    validateVpn(clean);
+    const vpn = upsert(this.data.vpns, clean);
     this.persist();
     return vpn;
   }
 
   deleteVpn(id: string): void {
     this.data.vpns = this.data.vpns.filter((v) => v.id !== id);
+    const secrets = [vpnSecretId(id, 'password'), vpnSecretId(id, 'psk')];
+    this.data.passwords = this.data.passwords.filter((x) => !secrets.includes(x));
     for (const item of [...this.data.groups, ...this.data.sessions]) {
       if (item.vpnId === id) delete item.vpnId;
     }

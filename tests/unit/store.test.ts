@@ -116,6 +116,38 @@ describe('Store', () => {
     });
   });
 
+  it('flags saved L2TP secrets and forgets them with the VPN', () => {
+    const s = make();
+    const v = s.saveVpn({
+      name: 'l2',
+      kind: 'l2tp',
+      configPath: '/ignored',
+      server: ' vpn.example.com ',
+      username: 'alice',
+      ipsec: true,
+      hasPassword: true,
+    });
+    expect(s.vpn(v.id)).toMatchObject({ configPath: '', server: 'vpn.example.com' });
+    expect(s.vpn(v.id).hasPassword).toBeUndefined();
+    s.setHasPassword(`vpn-${v.id}-password`, true);
+    expect(s.config().vpns[0]).toMatchObject({ hasPassword: true, hasPsk: false });
+    s.deleteVpn(v.id);
+    expect(s.passwordIds()).toEqual([]);
+  });
+
+  it('drops L2TP fields when a VPN becomes another kind', () => {
+    const s = make();
+    const v = s.saveVpn({ name: 'x', kind: 'l2tp', configPath: '', server: 'h', username: 'u' });
+    const w = s.saveVpn({
+      id: v.id,
+      name: 'x',
+      kind: 'wireguard',
+      configPath: '/x.conf',
+      server: 'h',
+    });
+    expect(w.server).toBeUndefined();
+  });
+
   it('deletes several sessions and their password flags at once', () => {
     const s = make();
     const [a, b, c] = ['a', 'b', 'c'].map((name) =>

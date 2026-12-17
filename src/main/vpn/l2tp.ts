@@ -1,0 +1,337 @@
+// L2TP, with or without IPsec. Unlike WireGuard and OpenVPN this needs root: pppd must open
+// /dev/ppp, and IPsec runs in the kernel. So connecting asks for the admin password once
+// (pkexec), and a root helper runs strongSwan, xl2tpd and pppd inside a private network
+// namespace that reaches the internet through slirp4netns. The host's routes, interfaces
+// and firewall never change; the only way into the tunnel is the SOCKS port on 127.0.0.1,
+// exactly as for OpenVPN.
+//
+// The helper scripts are passed inline (an AppImage's files are on a FUSE mount root can't
+// read), and the SOCKS relay inside runs as the user again (setpriv), not as root. The app
+// can't signal a root process, so the helper stops when its stdin closes: when the app
+// stops the tunnel, or quits or crashes.
+import { spawn } from 'node:child_process';
+import { lookup } from 'node:dns/promises';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { vpnSecretId, type VpnProfile } from '../../shared/types';
+import type { Launcher, Tunnel } from './manager';
+import { GUEST_SOCKS_PORT, hostfwdRequest, slirpCall } from './openvpn';
+import { missingError } from '../packages';
+import { which } from './process';
+
+/** Where distributions put programs root runs. */
+const SBIN = ['/usr/local/sbin', '/usr/sbin', '/sbin', '/usr/local/bin', '/usr/bin', '/bin'];
+/** strongSwan's daemon is not on PATH; its place differs per distribution. */
+const CHARON = [
+  '/usr/lib/strongswan/charon',
+  '/usr/lib/ipsec/charon',
+  '/usr/libexec/strongswan/charon',
+  '/usr/libexec/ipsec/charon',
+];
+
+/**
+ * Runs as root in the host namespace. Args: inner-script dir uid gid node socks server ipsec
+ * charon slirp. (pkexec clears the environment, so the inner script comes as an argument.)
+ */
+export const HELPER = `set -u
+inner=$1
+shift
+dir=$1 slirp=$9
+exec 3<&0
+modprobe -q l2tp_ppp 2>/dev/null || true
+unshare --net --mount --pid --fork --kill-child sh -c "$inner" sh "$@" &
+ns=$!
+own=$(readlink /proc/self/ns/net)
+i=0
+while [ "$(readlink /proc/$ns/ns/net 2>/dev/null)" = "$own" ] || [ ! -e /proc/$ns ]; do
+  i=$((i + 1)); [ $i -gt 100 ] && { echo "ERROR Could not create the network namespace"; exit 1; }
+  sleep 0.05
+done
+"$slirp" --configure --mtu=1500 --disable-host-loopback --api-socket "$dir/slirp.sock" "$ns" tap0 >"$dir/slirp.log" 2>&1 &
+sl=$!
+i=0
+until [ -S "$dir/slirp.sock" ]; do
+  i=$((i + 1)); [ $i -gt 100 ] && { echo "ERROR slirp4netns did not start"; kill $ns; exit 1; }
+  sleep 0.05
+done
+chown "$2" "$dir/slirp.sock"
+touch "$dir/net-ready"
+echo NET-READY
+# The app closes our stdin to stop the tunnel (or by quitting): tear everything down.
+( cat <&3 >/dev/null; kill $ns 2>/dev/null ) &
+wait $ns
+code=$?
+kill $sl 2>/dev/null
+exit $code
+`;
+
+/** Runs as root inside the new namespaces. Same args as HELPER. */
+export const INNER = `set -u
+dir=$1 uid=$2 gid=$3 node=$4 socks=$5 server=$6 ipsec=$7 charon=$8
+fail() { echo "ERROR $1"; for f in charon.log xl2tpd.log pppd.log; do [ -s "$dir/$f" ] && tail -n 6 "$dir/$f" | sed "s/^/  $f: /"; done; exit 1; }
+while [ ! -e "$dir/net-ready" ]; do sleep 0.05; done
+# A private /run (strongSwan, xl2tpd and pppd keep sockets and pids there). resolv.conf is
+# often a link into /run, so find where it points first and put our own file there.
+resolv=$(readlink -m /etc/resolv.conf)
+mount -t tmpfs tmpfs /run || fail "Could not set up the namespace"
+mkdir -p /run/xl2tpd "$(dirname "$resolv")"
+[ -e "$resolv" ] || touch "$resolv"
+mount --bind "$dir/resolv.conf" "$resolv" || fail "Could not set up DNS in the namespace"
+if [ -d /etc/ppp ]; then mount --bind "$dir/etc-ppp" /etc/ppp; fi
+if [ "$ipsec" = 1 ]; then
+  echo "STEP Negotiating IPsec"
+  mkdir -p /run/strongswan
+  STRONGSWAN_CONF="$dir/strongswan.conf" "$charon" >/dev/null 2>&1 &
+  i=0
+  until [ -S /run/charon.vici ] || [ -S /run/strongswan/charon.vici ]; do
+    i=$((i + 1)); [ $i -gt 200 ] && fail "strongSwan did not start"
+    sleep 0.05
+  done
+  STRONGSWAN_CONF="$dir/strongswan.conf" swanctl --load-all --file "$dir/swanctl.conf" >/dev/null 2>&1 \\
+    || fail "strongSwan rejected the configuration"
+  STRONGSWAN_CONF="$dir/strongswan.conf" swanctl --initiate --child l2tp --timeout 30 >>"$dir/charon.log" 2>&1 \\
+    || fail "IPsec failed: check the server address and the pre-shared key"
+fi
+echo "STEP Starting L2TP"
+xl2tpd -D -c "$dir/xl2tpd.conf" -C /run/xl2tpd/l2tp-control -p /run/xl2tpd.pid >"$dir/xl2tpd.log" 2>&1 &
+i=0
+until ip -4 addr show ppp0 2>/dev/null | grep -q inet; do
+  i=$((i + 1)); [ $i -gt 600 ] && fail "L2TP/PPP did not come up: check the username and password"
+  sleep 0.05
+done
+ip route add "$server" via 10.0.2.2 dev tap0 2>/dev/null || true
+ip route replace default dev ppp0 || fail "Could not route through the tunnel"
+[ -s "$dir/etc-ppp/resolv.conf" ] && cat "$dir/etc-ppp/resolv.conf" > /etc/resolv.conf
+echo READY
+exec setpriv --reuid="$uid" --regid="$gid" --clear-groups env ELECTRON_RUN_AS_NODE=1 HOME=/ \\
+  "$node" "$socks" 0.0.0.0 ${GUEST_SOCKS_PORT}
+`;
+
+/** A value for a pppd options file, inside double quotes. */
+export function pppQuote(value: string): string {
+  if (/[\r\n\0]/.test(value)) throw new Error('Username and password must be one line');
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+export function pppOptions(username: string, password: string, dir: string): string {
+  return [
+    'noauth',
+    'refuse-eap',
+    'noccp',
+    'nodefaultroute',
+    'noipdefault',
+    'usepeerdns',
+    'mtu 1400',
+    'mru 1400',
+    'lcp-echo-interval 20',
+    'lcp-echo-failure 4',
+    `name ${pppQuote(username)}`,
+    `password ${pppQuote(password)}`,
+    `logfile ${dir}/pppd.log`,
+    '',
+  ].join('\n');
+}
+
+export function xl2tpdConf(serverIp: string, dir: string): string {
+  return `[global]
+port = 1701
+access control = no
+auth file = ${dir}/l2tp-secrets
+
+[lac moba]
+lns = ${serverIp}
+pppoptfile = ${dir}/ppp-options
+length bit = yes
+require authentication = no
+autodial = yes
+redial = no
+`;
+}
+
+/** IKEv1 with a pre-shared key, transport mode for L2TP: what MikroTik, Windows and most firewalls offer. */
+export function swanctlConf(serverIp: string, psk: string): string {
+  return `connections {
+  moba {
+    version = 1
+    remote_addrs = ${serverIp}
+    proposals = aes256-sha256-modp2048,aes256-sha1-modp2048,aes128-sha1-modp2048,aes256-sha1-modp1024,aes128-sha1-modp1024,3des-sha1-modp1024,default
+    encap = yes
+    local {
+      auth = psk
+    }
+    remote {
+      auth = psk
+    }
+    children {
+      l2tp {
+        mode = transport
+        local_ts = dynamic[udp/1701]
+        remote_ts = dynamic[udp/1701]
+        esp_proposals = aes256-sha256,aes256-sha1,aes128-sha1,3des-sha1,default
+        start_action = none
+      }
+    }
+  }
+}
+secrets {
+  ike-moba {
+    secret = 0x${Buffer.from(psk, 'utf8').toString('hex')}
+  }
+}
+`;
+}
+
+export function strongswanConf(dir: string): string {
+  return `charon {
+  load_modular = yes
+  install_virtual_ip = no
+  plugins {
+    include /etc/strongswan.d/charon/*.conf
+    include /etc/strongswan/strongswan.d/charon/*.conf
+  }
+  filelog {
+    moba {
+      path = ${dir}/charon.log
+      default = 1
+      ike = 1
+    }
+  }
+}
+`;
+}
+
+/** What pkexec's exit code means. */
+export function pkexecError(code: number | null): string | undefined {
+  if (code === 126) return 'Connecting was cancelled at the password prompt';
+  if (code === 127) {
+    return 'Not authorized. If no password prompt appeared, no polkit authentication agent is running.';
+  }
+  return undefined;
+}
+
+export interface L2tpOptions {
+  nodePath: string;
+  socksScript: string;
+  /** A saved secret: the profile's password or pre-shared key. */
+  secret(id: string): Promise<string | undefined>;
+  log?(message: string): void;
+  /** For tests. */
+  pkexec?: string;
+  addForward?(apiSocket: string, port: number): Promise<void>;
+  runtimeDir?: string;
+}
+
+export function createL2tpLauncher(opts: L2tpOptions): Launcher {
+  return async (profile: VpnProfile, port: number): Promise<Tunnel> => {
+    const pkexec = opts.pkexec ?? which('pkexec', SBIN);
+    const charon = profile.ipsec ? CHARON.find((p) => existsSync(p)) : '';
+    if (!opts.pkexec) {
+      if (!pkexec) throw new Error('L2TP needs polkit (pkexec), to ask for the admin password.');
+      const missing = ['xl2tpd', 'pppd', 'slirp4netns'].filter((t) => !which(t, SBIN));
+      const ipsecMissing = profile.ipsec && (!charon || !which('swanctl', SBIN));
+      if (ipsecMissing) missing.push('strongSwan');
+      if (missing.length) {
+        throw missingError(ipsecMissing ? 'ipsec' : 'l2tp', `L2TP needs ${missing.join(', ')}.`);
+      }
+    }
+
+    const password = await opts.secret(vpnSecretId(profile.id, 'password'));
+    if (!password) throw new Error('Save the password for this L2TP VPN first (edit the VPN)');
+    const psk = profile.ipsec ? await opts.secret(vpnSecretId(profile.id, 'psk')) : undefined;
+    if (profile.ipsec && !psk)
+      throw new Error('Save the pre-shared key for this VPN first (edit the VPN)');
+
+    let serverIp: string;
+    try {
+      serverIp = (await lookup(profile.server!, { family: 4 })).address;
+    } catch {
+      throw new Error(`Could not resolve ${profile.server}`);
+    }
+
+    // Private to the user (0700); the secrets in it exist only while the tunnel is up.
+    const base = opts.runtimeDir ?? process.env.XDG_RUNTIME_DIR ?? tmpdir();
+    const dir = mkdtempSync(join(base, 'mobalinux-l2tp-'));
+    const write = (name: string, text: string): void =>
+      writeFileSync(join(dir, name), text, { mode: 0o600 });
+    mkdirSync(join(dir, 'etc-ppp'), { mode: 0o700 });
+    write('etc-ppp/options', '');
+    write('resolv.conf', 'nameserver 10.0.2.3\n');
+    write('l2tp-secrets', '');
+    write('ppp-options', pppOptions(profile.username!, password, dir));
+    write('xl2tpd.conf', xl2tpdConf(serverIp, dir));
+    if (profile.ipsec) {
+      write('swanctl.conf', swanctlConf(serverIp, psk!));
+      write('strongswan.conf', strongswanConf(dir));
+    }
+
+    const args = [
+      dir,
+      String(process.getuid!()),
+      String(process.getgid!()),
+      opts.nodePath,
+      opts.socksScript,
+      serverIp,
+      profile.ipsec ? '1' : '0',
+      charon || '-',
+      which('slirp4netns', SBIN) ?? 'slirp4netns',
+    ];
+    const child = spawn(pkexec!, ['/bin/sh', '-c', HELPER, 'sh', INNER, ...args], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    const exited = new Promise<number | null>((r) => child.once('exit', (code) => r(code)));
+    const cleanup = async (): Promise<void> => {
+      child.stdin.end();
+      await Promise.race([exited, new Promise((r) => setTimeout(r, 5000))]);
+      rmSync(dir, { recursive: true, force: true });
+    };
+
+    const addForward = opts.addForward ?? ((api, p) => slirpCall(api, hostfwdRequest(p)));
+    let errorText = '';
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let buffer = '';
+        const timer = setTimeout(
+          () => reject(new Error('L2TP timed out while connecting')),
+          120_000,
+        );
+        const done = (err?: Error): void => {
+          clearTimeout(timer);
+          if (err) reject(err);
+          else resolve();
+        };
+        child.stdout.on('data', (d: Buffer) => {
+          buffer += d.toString();
+          const lines = buffer.split('\n');
+          buffer = lines.pop()!;
+          for (const line of lines) {
+            if (line === 'NET-READY') {
+              addForward(join(dir, 'slirp.sock'), port).catch((e: Error) => done(e));
+            } else if (line === 'READY') done();
+            else if (line.startsWith('STEP ')) opts.log?.(`${profile.name}: ${line.slice(5)}`);
+            else if (line.startsWith('ERROR ')) errorText = line.slice(6);
+            else if (errorText && line.startsWith('  '))
+              opts.log?.(`${profile.name}: ${line.trim()}`);
+          }
+        });
+        child.stderr.on('data', (d: Buffer) =>
+          opts.log?.(`${profile.name}: ${d.toString().trim()}`),
+        );
+        void exited.then((code) =>
+          done(new Error(errorText || pkexecError(code) || `L2TP helper exited (${code})`)),
+        );
+      });
+    } catch (err) {
+      await cleanup();
+      throw err;
+    }
+
+    return {
+      onExit: (cb) =>
+        void exited.then((code) =>
+          cb(code ? new Error(errorText || `L2TP tunnel closed (${code})`) : undefined),
+        ),
+      stop: cleanup,
+    };
+  };
+}

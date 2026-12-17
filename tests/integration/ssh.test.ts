@@ -101,6 +101,7 @@ describe('SSH through an app-scoped tunnel', () => {
         return { onExit: () => undefined, stop: () => closeServer(socks) };
       },
       openvpn: () => Promise.reject(new Error('unused')),
+      l2tp: () => Promise.reject(new Error('unused')),
     });
     const proxyPort = await vpn.up({ id: 'v', name: 'site', kind: 'wireguard', configPath: '/x' });
 

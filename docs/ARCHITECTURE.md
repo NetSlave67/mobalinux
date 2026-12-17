@@ -4,7 +4,7 @@
 src/
   shared/     types and validation used by both processes
   main/       Electron main process: store, SSH, SFTP, RDP, VPN, IPC
-    vpn/      tunnel manager, WireGuard and OpenVPN launchers, SOCKS5 server
+    vpn/      tunnel manager, WireGuard, OpenVPN and L2TP launchers, SOCKS5 server
   preload/    the window.moba bridge (contextIsolation, sandboxed)
   renderer/   UI: sidebar, tabs, forms. Plain TypeScript, no framework.
 tests/
@@ -43,6 +43,23 @@ userspace WireGuard client with a built-in SOCKS5 server. No tun device, no root
 
 When MobaLinux exits, the namespace's init process dies and the kernel tears everything
 down (`--kill-child`).
+
+**L2TP** (`src/main/vpn/l2tp.ts`) can't run rootless: pppd must open `/dev/ppp` (root only)
+and IPsec lives in the kernel. Connecting runs one root helper through `pkexec`:
+
+1. The helper creates a network, mount and PID namespace (a real one, not a user namespace)
+   and gives it slirp4netns, exactly as for OpenVPN. The host's interfaces, routes and
+   firewall are never touched.
+2. Inside, on a private `/run` and `/etc/resolv.conf`: strongSwan's charon (IKEv1 PSK,
+   transport mode for UDP 1701) when IPsec is on, then xl2tpd, which starts pppd.
+3. Once `ppp0` has an address, the default route in the namespace goes through it and the
+   SOCKS5 server starts there as the user again (`setpriv`), not as root.
+
+The configs (with the password and PSK) are written by the app into a 0700 directory under
+`$XDG_RUNTIME_DIR` and deleted when the tunnel stops. The scripts are passed as arguments
+(root can't read an AppImage's FUSE mount, and pkexec clears the environment). The app
+can't signal a root process, so the helper watches its stdin: when the app stops the
+tunnel, quits or crashes, the pipe closes and the helper kills the namespace.
 
 ### Fail-closed
 
@@ -140,6 +157,15 @@ including the password, go over stdin via `/args-from:stdin` so they never appea
   used: outside GNOME/KDE (e.g. Hyprland) it falls back to a hard-coded key. Config file
   is `0600` and only records which sessions have a saved password.
 
+## Installing missing tools
+
+Missing tools are reported with an error whose message ends in `[install:<feature>]`
+(`src/main/packages.ts`); it crosses IPC as text. The renderer strips the marker, asks
+`packages:plan` for the command, and shows it with an Install button. Installing runs the
+package manager through `pkexec` with fixed package names (never anything from the
+renderer), then the failed action is retried. pacman uses `-S --needed` without `-y`, so it
+never causes a partial upgrade.
+
 ## Troubleshooting
 
 **OpenVPN: `unshare: write failed /proc/self/uid_map: Operation not permitted`**: user
@@ -150,3 +176,8 @@ sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
 ```
 
 or install an AppArmor profile for MobaLinux allowing `userns`.
+
+**L2TP: "Not authorized" with no password prompt**: no polkit authentication agent is
+running. Most desktops start one; on a bare window manager start e.g. `polkit-gnome` or
+`hyprpolkitagent`. The VPN log (`~/.config/MobaLinux/logs/connections.log`) shows the last
+lines from charon, xl2tpd and pppd when a connection fails.
