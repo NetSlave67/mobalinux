@@ -97,6 +97,13 @@ export interface MobaApi {
   /** A shell on this computer; shares the terminal calls below. */
   localOpen(cols: number, rows: number, tabId?: string): Promise<string>;
 
+  /** A browser tab that isn't a saved session. */
+  webBlank(): Promise<{ partition: string; url: string }>;
+  clipboardRead(): Promise<string>;
+  /** An app shortcut pressed while a web page had the focus. */
+  onShortcut(cb: (name: 'terminal' | 'browser') => void): void;
+  clipboardWrite(text: string): Promise<void>;
+
   /** What installing a missing feature's packages would run. */
   installPlan(feature: string): Promise<InstallPlan>;
   /** Installs them, asking for the admin password. */

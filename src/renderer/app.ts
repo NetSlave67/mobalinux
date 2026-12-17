@@ -5,8 +5,9 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import type { Config, Session, VpnProfile, VpnStatus } from '../shared/types';
 import { DEFAULT_PORTS } from '../shared/types';
+import { addressToUrl } from '../shared/address';
 import { $, errorText, guard, h, moba, offerInstall, showMenu, toast } from './dom';
-import { addTab, initLayoutButton, tabs } from './tabs';
+import { addTab, initLayoutButton, setTabTitle, tabs } from './tabs';
 import { createFilePanel } from './files';
 import { listenForPrompts } from './prompts';
 import { onAppearance, terminalTheme } from './appearance';
@@ -637,6 +638,48 @@ async function refresh(): Promise<void> {
 const terminals = new Map<string, Terminal>();
 moba.onSshData((id, data) => terminals.get(id)?.write(data));
 
+/**
+ * Copy and paste in a terminal: Ctrl+Shift+C / Ctrl+Shift+V like other Linux terminals,
+ * Ctrl+C copies when text is selected (else it interrupts as usual), Ctrl+V and
+ * Shift+Insert paste, and a right-click menu.
+ */
+function addClipboard(term: Terminal, el: HTMLElement): void {
+  const copy = (): void => {
+    const text = term.getSelection();
+    if (text) void moba.clipboardWrite(text);
+  };
+  const paste = async (): Promise<void> => {
+    const text = await moba.clipboardRead();
+    // Goes where typing goes: the shell, or a password prompt before connecting.
+    if (text) term.paste(text);
+    term.focus();
+  };
+  term.attachCustomKeyEventHandler((e) => {
+    if (e.type !== 'keydown' || e.altKey || e.metaKey) return true;
+    const key = e.key.toLowerCase();
+    const copyKey = e.ctrlKey && key === 'c' && (e.shiftKey || term.hasSelection());
+    const pasteKey = (e.ctrlKey && key === 'v') || (e.shiftKey && !e.ctrlKey && e.key === 'Insert');
+    if (copyKey) {
+      copy();
+      if (!e.shiftKey) term.clearSelection();
+    } else if (pasteKey) void paste();
+    else return true;
+    // Also stops the browser's own paste, which would paste a second time.
+    e.preventDefault();
+    return false;
+  });
+  el.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    showMenu(e.clientX, e.clientY, [
+      { label: 'Copy', hint: 'Ctrl+Shift+C', action: copy },
+      { label: 'Paste', hint: 'Ctrl+Shift+V', action: () => void paste() },
+      'separator',
+      { label: 'Select all', action: () => term.selectAll() },
+      { label: 'Clear', action: () => term.clear() },
+    ]);
+  });
+}
+
 /** Reads a line from the terminal without echoing it, like ssh's password prompt. */
 function readSecret(term: Terminal, prompt: string): Promise<string> {
   term.write(prompt);
@@ -745,6 +788,7 @@ async function openTerminal(s: Session | 'local'): Promise<void> {
   term.open(container);
   fit.fit();
   observer.observe(container);
+  addClipboard(term, container);
 
   term.onData((d) => {
     if (state === 'connected' && tabId) moba.sshWrite(tabId, d);
@@ -794,20 +838,40 @@ async function openTerminal(s: Session | 'local'): Promise<void> {
 }
 
 async function openWeb(s: Session): Promise<void> {
-  const { partition, url } = await moba.webOpen(s.id);
+  openBrowser(s.name, await moba.webOpen(s.id));
+}
+
+/** A browser tab with nothing loaded: type an address or a search. Goes direct (no VPN). */
+async function openBlankBrowser(): Promise<void> {
+  openBrowser(undefined, await moba.webBlank());
+}
+
+/** title: a saved session's name; without one the tab follows the page title. */
+function openBrowser(
+  title: string | undefined,
+  { partition, url }: { partition: string; url: string },
+): void {
   const view = document.createElement('webview');
   view.setAttribute('partition', partition);
   view.setAttribute('src', url);
-  const address = h('input', { value: url, spellcheck: false });
+  const shown = (u: string): string => (u === 'about:blank' ? '' : u);
+  const address = h('input', {
+    value: shown(url),
+    spellcheck: false,
+    placeholder: 'Type an address or search',
+  });
   const btn = (name: IconName, title: string, fn: () => void): HTMLButtonElement =>
     iconButton(name, title, fn, 16);
   address.onkeydown = (e) => {
-    if (e.key !== 'Enter') return;
-    const v = address.value.trim();
-    view.loadURL(/^https?:\/\//.test(v) ? v : `https://${v}`);
+    if (e.key !== 'Enter' || !address.value.trim()) return;
+    void view.loadURL(addressToUrl(address.value));
+    view.focus();
   };
-  view.addEventListener('did-navigate', (e) => (address.value = e.url));
-  view.addEventListener('did-navigate-in-page', (e) => (address.value = e.url));
+  view.addEventListener('did-navigate', (e) => (address.value = shown(e.url)));
+  view.addEventListener('did-navigate-in-page', (e) => (address.value = shown(e.url)));
+  if (!title) {
+    view.addEventListener('page-title-updated', (e) => setTabTitle(tab, e.title || 'Browser'));
+  }
   const problem = h('div', { className: 'web-error', hidden: true });
   view.addEventListener('did-start-loading', () => (problem.hidden = true));
   view.addEventListener('did-fail-load', (e) => {
@@ -830,7 +894,9 @@ async function openWeb(s: Session): Promise<void> {
   );
   wrap.style.position = 'static';
   wrap.style.flex = '1';
-  addTab(s.name, wrap);
+  const tab = addTab(title ?? 'Browser', wrap, {
+    onShow: () => !title && !address.value && requestAnimationFrame(() => address.focus()),
+  });
 }
 
 const WEB_HINTS: Record<number, string> = {
@@ -894,19 +960,27 @@ labelled($('#add-session'), 'plus', 'Session', 12);
 labelled($('#add-group'), 'plus', 'Group', 12);
 labelled($('#add-vpn'), 'plus', 'VPN', 12);
 $('#settings').replaceChildren(icon('gear', 16));
-$('#new-local').replaceChildren(icon('plus', 16));
+$('#new-local').replaceChildren(icon('terminal', 16));
 labelled($('#empty-local'), 'terminal', 'Open a local terminal', 14);
+labelled($('#empty-web'), 'web', 'Open a browser', 14);
+$('#new-web').replaceChildren(icon('web', 16));
+$('#new-web').onclick = $('#empty-web').onclick = () => void guard(openBlankBrowser);
 $('#new-local').onclick = $('#empty-local').onclick = () => void openLocalTerminal();
-// Ctrl+Shift+T opens a local terminal from anywhere, even while a terminal has focus.
+// Ctrl+Shift+T (local terminal) and Ctrl+Shift+B (browser) work from anywhere, even in a terminal.
 addEventListener(
   'keydown',
   (e) => {
-    if (!e.ctrlKey || !e.shiftKey || e.altKey || e.code !== 'KeyT') return;
+    if (!e.ctrlKey || !e.shiftKey || e.altKey) return;
+    if (e.code === 'KeyT') void openLocalTerminal();
+    else if (e.code === 'KeyB') void guard(openBlankBrowser);
+    else return;
     e.preventDefault();
     e.stopPropagation();
-    void openLocalTerminal();
   },
   true,
+);
+moba.onShortcut((name) =>
+  name === 'terminal' ? void openLocalTerminal() : void guard(openBlankBrowser),
 );
 $('#add-session').onclick = () => editSession();
 $('#add-group').onclick = () => editGroup();

@@ -7,8 +7,13 @@ inside the app.
 - **SSH**: tabbed terminals (xterm.js), password, key or agent auth, host-key pinning.
   Sessions ride out slow or silent links: a tab shows "waiting" instead of hanging up,
   and only gives up after five minutes without a word from a server that normally answers.
-- **Local terminal**: a shell on this computer in a tab, no saved session needed (the `+` at
-  the end of the tab bar, or Ctrl+Shift+T).
+- **Local terminal**: a shell on this computer in a tab, no saved session needed (the
+  terminal button at the end of the tab bar, or Ctrl+Shift+T).
+- **Browser tab**: a blank page to type any address or a search into (the globe button, or
+  Ctrl+Shift+B). It goes out directly, not through a VPN.
+- **Copy and paste in terminals**: Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+C with text selected
+  and Ctrl+V; Ctrl+C with nothing selected still interrupts. Right-click for a menu, also
+  in the file editor, text fields and web pages.
 - **Server stats**: CPU, memory, disk, network, load and uptime under SSH terminals to
   Linux servers and MikroTik routers. Linux is read from `/proc` by one long-running
   command every 3 s (no new login per sample); RouterOS through `/system resource print`

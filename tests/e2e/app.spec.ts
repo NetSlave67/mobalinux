@@ -1105,6 +1105,72 @@ test('opens a local terminal without a saved session', async () => {
   );
 });
 
+test('copies and pastes in a terminal with the keyboard and the right-click menu', async () => {
+  // A stand-in clipboard, so the test never touches the desktop's real one.
+  await app.evaluate(({ ipcMain }) => {
+    const g = globalThis as { fakeClipboard?: string };
+    g.fakeClipboard = 'echo pasted-$((40+2))';
+    ipcMain.removeHandler('clipboard:read');
+    ipcMain.removeHandler('clipboard:write');
+    ipcMain.handle('clipboard:read', () => g.fakeClipboard);
+    ipcMain.handle('clipboard:write', (_e, text: string) => void (g.fakeClipboard = text));
+  });
+  const clip = () => app.evaluate(() => (globalThis as { fakeClipboard?: string }).fakeClipboard);
+  await page.click('#empty-local');
+  const term = page.locator('.view.active .xterm-rows');
+  await page.locator('.view.active .term').click();
+  await expect(term).toContainText(/\S/);
+
+  await page.keyboard.press('Control+V');
+  await page.keyboard.press('Enter');
+  await expect(term).toContainText('pasted-42');
+  await page.keyboard.press('Control+Shift+V');
+  await page.keyboard.press('Enter');
+  await expect(term.getByText('pasted-42')).toHaveCount(2);
+
+  // Ctrl+C without a selection still interrupts.
+  await page.keyboard.type('sleep 30');
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Control+C');
+  await page.keyboard.type('echo after-$((1+1))\n');
+  await expect(term).toContainText('after-2');
+
+  await page.locator('.view.active .term').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /Select all/ }).click();
+  await page.locator('.view.active .term').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: /^Copy/ }).click();
+  await expect.poll(clip).toContain('after-2');
+});
+
+test('opens a blank browser tab for any address', async () => {
+  const server = http.createServer((_req, res) => res.end('<title>Explored</title>hello'));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+  try {
+    await page.click('#empty-web');
+    const address = page.locator('.view.active .web-bar input');
+    await expect(address).toBeFocused();
+    await expect(address).toHaveValue('');
+    await expect(page.locator('.view.active webview')).toHaveAttribute(
+      'partition',
+      'persist:direct',
+    );
+    await address.fill(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    await address.press('Enter');
+    // The tab takes the page's title.
+    await expect(page.locator('.tab.active')).toHaveText(/Explored/, { timeout: 15_000 });
+    // The page has the focus; the shortcut still opens another tab. (Sent the way a real
+    // key press reaches a web page: Playwright's own keys take another route.)
+    await app.evaluate(({ webContents }) => {
+      const guest = webContents.getAllWebContents().find((c) => c.getType() === 'webview')!;
+      guest.sendInputEvent({ type: 'keyDown', keyCode: 'B', modifiers: ['control', 'shift'] });
+    });
+    await expect(page.locator('.tab')).toHaveCount(2);
+    await expect(page.locator('.tab.active')).toHaveText(/Browser/);
+  } finally {
+    server.close();
+  }
+});
+
 // Only opens and cancels the dialog: Install would run the real package manager.
 test('offers to install a missing tool, showing the command first', async () => {
   await app.close();
@@ -1149,6 +1215,7 @@ test('uses the same icon style everywhere', async () => {
   for (const id of [
     '#settings',
     '#new-local',
+    '#new-web',
     '#layout',
     '#add-session',
     '#add-group',

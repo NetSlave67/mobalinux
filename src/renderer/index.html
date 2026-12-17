@@ -43,6 +43,12 @@
       <div class="tab-bar">
         <div id="tabs" role="tablist"></div>
         <button
+          id="new-web"
+          class="icon"
+          type="button"
+          title="New browser tab (Ctrl+Shift+B)"
+        ></button>
+        <button
           id="new-local"
           class="icon"
           type="button"
@@ -53,7 +59,10 @@
       <div id="views">
         <div id="empty">
           <p>Double-click a session to connect.</p>
-          <button id="empty-local" type="button">Open a local terminal</button>
+          <div class="empty-actions">
+            <button id="empty-local" type="button">Open a local terminal</button>
+            <button id="empty-web" type="button">Open a browser</button>
+          </div>
         </div>
       </div>
     </main>

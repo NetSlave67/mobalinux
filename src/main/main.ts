@@ -1,4 +1,15 @@
-import { app, BrowserWindow, dialog, ipcMain, session as electronSession } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  ipcMain,
+  Menu,
+  session as electronSession,
+  type ContextMenuParams,
+  type MenuItemConstructorOptions,
+  type WebContents,
+} from 'electron';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { basename } from 'node:path';
@@ -401,6 +412,12 @@ function registerIpc(): void {
     });
   });
 
+  /** A browser tab without a saved session: direct, no VPN. */
+  handle('web:blank', () => ({ partition: DIRECT, url: 'about:blank' }));
+  // Through the main process: works the same on X11 and Wayland, and needs no permission.
+  handle('clipboard:read', () => clipboard.readText());
+  handle('clipboard:write', (text: string) => clipboard.writeText(String(text)));
+
   handle('web:open', async (sessionId: string) => {
     const s = store.session(sessionId);
     const profile = store.vpnFor(sessionId);
@@ -486,7 +503,56 @@ app.on('login', (event, contents, _details, authInfo, callback) => {
   }).then((a) => (a ? callback(a.username, a.password) : callback()));
 });
 
+/**
+ * Right-click menu for text fields, the file editor, selected text and web pages. The
+ * terminal and the session tree show their own menus (they cancel the event).
+ */
+function contextMenu(contents: WebContents, p: ContextMenuParams): void {
+  const items: MenuItemConstructorOptions[] = [];
+  const web = contents.getType() === 'webview';
+  if (p.linkURL && web) {
+    items.push(
+      { label: 'Open link', click: () => void contents.loadURL(p.linkURL) },
+      { label: 'Copy link address', click: () => clipboard.writeText(p.linkURL) },
+      { type: 'separator' },
+    );
+  }
+  if (p.isEditable) {
+    items.push(
+      { role: 'undo', enabled: p.editFlags.canUndo },
+      { role: 'redo', enabled: p.editFlags.canRedo },
+      { type: 'separator' },
+      { role: 'cut', enabled: p.editFlags.canCut },
+      { role: 'copy', enabled: p.editFlags.canCopy },
+      { role: 'paste', enabled: p.editFlags.canPaste },
+      { type: 'separator' },
+      { role: 'selectAll' },
+    );
+  } else if (p.selectionText.trim()) {
+    items.push({ role: 'copy' }, { role: 'selectAll' });
+  } else if (web) {
+    items.push(
+      {
+        label: 'Back',
+        enabled: contents.navigationHistory.canGoBack(),
+        click: () => contents.navigationHistory.goBack(),
+      },
+      {
+        label: 'Forward',
+        enabled: contents.navigationHistory.canGoForward(),
+        click: () => contents.navigationHistory.goForward(),
+      },
+      { label: 'Reload', click: () => contents.reload() },
+      { type: 'separator' },
+      { role: 'selectAll' },
+    );
+  }
+  if (items.at(-1)?.type === 'separator') items.pop();
+  if (items.length) Menu.buildFromTemplate(items).popup();
+}
+
 app.on('web-contents-created', (_e, contents) => {
+  contents.on('context-menu', (_ev, params) => contextMenu(contents, params));
   contents.on('will-attach-webview', (event, prefs, params) => {
     delete prefs.preload;
     prefs.nodeIntegration = false;
@@ -495,6 +561,14 @@ app.on('web-contents-created', (_e, contents) => {
     if (!partitions.has(params.partition)) event.preventDefault();
   });
   if (contents.getType() === 'webview') {
+    // A web page has its own keyboard focus: pass the app's shortcuts on.
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || !input.control || !input.shift || input.alt) return;
+      const shortcut = { t: 'terminal', b: 'browser' }[input.key.toLowerCase()];
+      if (!shortcut) return;
+      event.preventDefault();
+      send('app:shortcut', shortcut);
+    });
     contents.setWindowOpenHandler(({ url }) => {
       void contents.loadURL(url);
       return { action: 'deny' };

@@ -405,6 +405,7 @@ main {
   overflow-x: auto;
 }
 
+#new-web,
 #new-local,
 #layout {
   flex: none;
@@ -453,6 +454,11 @@ main {
 
 #empty p {
   margin: 0;
+}
+
+#empty .empty-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .view {
