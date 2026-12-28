@@ -63,6 +63,24 @@ async function launch({ firstRun = false, secretTool = '' } = {}): Promise<void>
   await page.waitForSelector('#tree');
 }
 
+/**
+ * Saving a VPN offers to install what this computer lacks, right away: where something is
+ * missing (it is on CI), check the offer and cancel it. Never clicks Install: that would run
+ * the real package manager.
+ */
+async function dismissInstallOffer(text: string): Promise<void> {
+  const offer = page.locator('dialog.install[open]');
+  const shown = await offer.waitFor({ timeout: 3000 }).then(
+    () => true,
+    () => false,
+  );
+  if (!shown) return;
+  await expect(offer).toContainText(text);
+  await expect(offer).not.toContainText('[install:');
+  await offer.getByRole('button', { name: /Cancel|Close/ }).click();
+  await expect(offer).toHaveCount(0);
+}
+
 async function fill(fields: Record<string, string>): Promise<void> {
   const dlg = page.locator('dialog[open]');
   for (const [name, value] of Object.entries(fields)) {
@@ -1040,6 +1058,7 @@ test.describe('VPN', () => {
   test('deleting a VPN unlinks it from groups', async () => {
     await page.click('#add-vpn');
     await fill({ name: 'temp', kind: 'openvpn', configPath: '/tmp/x.ovpn' });
+    await dismissInstallOffer('OpenVPN needs');
     await addGroup('G', 'temp');
     page.once('dialog', (d) => d.accept());
     await page.locator('#vpns li', { hasText: 'temp' }).hover();
@@ -1067,6 +1086,7 @@ test.describe('VPN', () => {
     await fill({ psk: 'shared key' });
     await expect(page.locator('#vpns li', { hasText: 'branch' })).toContainText('l2tp');
     expect(secrets()).toHaveLength(2);
+    await dismissInstallOffer('L2TP needs');
 
     // Editing keeps the saved secrets; switching off IPsec drops the key.
     await page.locator('#vpns li', { hasText: 'branch' }).hover();
@@ -1076,6 +1096,7 @@ test.describe('VPN', () => {
     await fill({ security: 'none' });
     await expect(page.locator('dialog[open]')).toHaveCount(0);
     expect(secrets()).toHaveLength(1);
+    await dismissInstallOffer('L2TP needs');
 
     page.once('dialog', (d) => d.accept());
     await page.locator('#vpns li', { hasText: 'branch' }).hover();

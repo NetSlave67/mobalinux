@@ -1166,15 +1166,25 @@ button.danger {
 
 /* Install missing packages */
 dialog.install {
-  width: 520px;
+  width: 540px;
+}
+
+dialog.install p {
+  margin: 0 0 12px;
+  padding: 0;
+  line-height: 1.5;
 }
 
 dialog .command {
   display: block;
-  padding: 8px 10px;
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--bg);
   font-size: 12px;
-  word-break: break-all;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   user-select: text;
 }

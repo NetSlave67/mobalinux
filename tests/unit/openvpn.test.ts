@@ -92,7 +92,7 @@ describe('OpenVPN launcher', () => {
       const launch = createOpenvpnLauncher({ nodePath: '/n', socksScript: '/s' });
       await expect(
         launch({ id: 'v', name: 'o', kind: 'openvpn', configPath: '/c.ovpn' }, 1),
-      ).rejects.toThrow(/unshare is not installed/);
+      ).rejects.toThrow(/OpenVPN needs unshare/);
     } finally {
       process.env.PATH = path;
     }

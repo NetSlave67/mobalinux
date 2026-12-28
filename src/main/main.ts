@@ -38,8 +38,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { validateSession, validateVpn } from '../shared/validate';
 import { VpnManager } from './vpn/manager';
 import { createWireguardLauncher } from './vpn/wireguard';
-import { createOpenvpnLauncher } from './vpn/openvpn';
-import { createL2tpLauncher } from './vpn/l2tp';
+import { createOpenvpnLauncher, openvpnMissing } from './vpn/openvpn';
+import { createL2tpLauncher, l2tpMissing } from './vpn/l2tp';
 
 if (process.env.MOBALINUX_DATA_DIR) app.setPath('userData', process.env.MOBALINUX_DATA_DIR);
 
@@ -201,6 +201,17 @@ function registerIpc(): void {
       return store.saveVpn({ ...v, id });
     },
   );
+  /** Right after saving: what this computer still lacks to connect it, if anything. */
+  handle('vpn:check', (id: string) => {
+    const v = store.vpn(id);
+    const missing =
+      v.kind === 'l2tp'
+        ? l2tpMissing(v)
+        : v.kind === 'openvpn'
+          ? openvpnMissing(binDirs)
+          : undefined;
+    return missing?.message;
+  });
   handle('vpn:delete', async (id: string) => {
     await vpn.down(id);
     for (const which of ['password', 'psk'] as const) {

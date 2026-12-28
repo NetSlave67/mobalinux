@@ -309,11 +309,18 @@ function editVpn(id?: string): void {
     },
     async (x) => {
       const kind = x.kind as VpnProfile['kind'];
+      // Offer to install what it needs now, rather than when it first connects.
+      const offer = async (saved: VpnProfile): Promise<void> => {
+        const missing = await moba.vpnCheck(saved.id);
+        if (missing) setTimeout(() => void offerInstall(missing));
+      };
       if (kind !== 'l2tp') {
-        await moba.saveVpn({ id: v?.id, name: x.name, kind, configPath: x.configPath });
+        await offer(
+          await moba.saveVpn({ id: v?.id, name: x.name, kind, configPath: x.configPath }),
+        );
         return;
       }
-      await moba.saveVpn(
+      const saved = await moba.saveVpn(
         {
           id: v?.id,
           name: x.name,
@@ -325,6 +332,7 @@ function editVpn(id?: string): void {
         },
         { password: secret(x.password), psk: secret(x.psk) },
       );
+      await offer(saved);
     },
   );
 }
@@ -613,7 +621,9 @@ function renderVpns(): void {
         'li',
         {
           className: 'row',
-          title: vpnState.get(v.id)?.error ?? (v.kind === 'l2tp' ? v.server : v.configPath),
+          title: errorText(
+            vpnState.get(v.id)?.error ?? (v.kind === 'l2tp' ? v.server : v.configPath),
+          ),
           'data-vpn': v.id,
         },
         h('span', { className: `dot ${state}` }),
@@ -1004,7 +1014,12 @@ $('#tree').addEventListener('keydown', (e) => {
 });
 moba.onVpnStatus((s) => {
   vpnState.set(s.id, s);
-  if (s.state === 'error' && s.error) toast(`VPN: ${s.error}`, true);
+  // A missing tool: offer to install it (the same offer as the failed action's, if any).
+  if (s.state === 'error' && s.error) {
+    void offerInstall(s.error).then(
+      (offered) => offered || toast(`VPN: ${errorText(s.error)}`, true),
+    );
+  }
   renderVpns();
 });
 

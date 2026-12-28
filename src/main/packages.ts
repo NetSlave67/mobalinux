@@ -3,6 +3,7 @@
 // Install button, which runs the distribution's package manager through pkexec. Nothing is
 // installed without that click, and the command is shown first.
 import { spawn } from 'node:child_process';
+import { INSTALL_MARKER } from '../shared/install';
 import type { InstallPlan } from '../shared/types';
 import { which } from './vpn/process';
 
@@ -91,8 +92,6 @@ export function detectManager(find = (cmd: string) => which(cmd, SBIN)): Manager
   return (Object.keys(BINARIES) as Manager[]).find((m) => find(BINARIES[m]));
 }
 
-const MARKER = /\s*\[install:([a-z]+)\]$/;
-
 /** An error for a missing tool that the UI can offer to install. */
 export function missingError(feature: Feature, message: string): Error {
   return new Error(`${message} [install:${feature}]`);
@@ -100,7 +99,7 @@ export function missingError(feature: Feature, message: string): Error {
 
 /** The feature a missing-tool error is about, from its message (it crosses IPC as text). */
 export function missingFeature(message: string): Feature | undefined {
-  const f = MARKER.exec(message)?.[1];
+  const f = INSTALL_MARKER.exec(message)?.[1];
   return f && Object.hasOwn(PACKAGES, f) ? (f as Feature) : undefined;
 }
 

@@ -1,4 +1,5 @@
 import type { MobaApi } from '../shared/api';
+import { INSTALL_MARKER } from '../shared/install';
 
 declare global {
   interface Window {
@@ -31,8 +32,6 @@ export function toast(message: string, error = false): void {
   el.dataset.timer = String(setTimeout(() => (el.className = ''), error ? 6000 : 2500));
 }
 
-const INSTALL_MARKER = /\s*\[install:([a-z]+)\]$/;
-
 export const errorText = (err: unknown): string =>
   String((err as Error)?.message ?? err)
     .replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
@@ -52,9 +51,21 @@ export async function guard(fn: () => Promise<unknown>): Promise<void> {
  * When err says a tool is missing, asks whether to install its packages (with the admin
  * password) and does so. Resolves true once they are installed.
  */
-export async function offerInstall(err: unknown): Promise<boolean> {
+export function offerInstall(err: unknown): Promise<boolean> {
   const feature = INSTALL_MARKER.exec(String((err as Error)?.message ?? err))?.[1];
-  if (!feature) return false;
+  if (!feature) return Promise.resolve(false);
+  // One dialog per feature: the failed action and the VPN status may both ask.
+  let offer = offers.get(feature);
+  if (!offer) {
+    offer = showInstall(feature, err).finally(() => offers.delete(feature));
+    offers.set(feature, offer);
+  }
+  return offer;
+}
+
+const offers = new Map<string, Promise<boolean>>();
+
+async function showInstall(feature: string, err: unknown): Promise<boolean> {
   const plan = await moba.installPlan(feature);
   // Its own dialog: the error may come from a form that is still open in #dialog.
   const dlg = h('dialog', { className: 'install' });

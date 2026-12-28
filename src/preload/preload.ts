@@ -14,6 +14,7 @@ const api: MobaApi = {
   deleteSession: invoke('session:delete'),
   deleteSessions: invoke('session:deleteMany'),
   saveVpn: invoke('vpn:save'),
+  vpnCheck: invoke('vpn:check'),
   deleteVpn: invoke('vpn:delete'),
   pickFile: invoke('file:pick'),
 

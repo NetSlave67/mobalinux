@@ -59,7 +59,11 @@ The configs (with the password and PSK) are written by the app into a 0700 direc
 `$XDG_RUNTIME_DIR` and deleted when the tunnel stops. The scripts are passed as arguments
 (root can't read an AppImage's FUSE mount, and pkexec clears the environment). The app
 can't signal a root process, so the helper watches its stdin: when the app stops the
-tunnel, quits or crashes, the pipe closes and the helper kills the namespace.
+tunnel, quits or crashes, the pipe closes. The helper then asks the namespace's first
+process to hang up (xl2tpd sends the server a disconnect, strongSwan deletes the IPsec SA,
+so the server frees the session), and SIGKILLs the namespace if that takes over 6 seconds.
+`unshare` ignores SIGTERM, so a plain `kill` on it does nothing. Inside, the first process
+watches `ppp0` and closes the tunnel with an error when the connection drops.
 
 ### Fail-closed
 

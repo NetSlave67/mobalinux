@@ -70,6 +70,8 @@ export interface MobaApi {
   deleteSession(id: string): Promise<void>;
   /** Deletes several sessions and their saved passwords. */
   deleteSessions(ids: string[]): Promise<void>;
+  /** What this computer still lacks to connect the VPN: a message for offerInstall. */
+  vpnCheck(id: string): Promise<string | undefined>;
   /** L2TP secrets: undefined keeps the saved one, null removes it. */
   saveVpn(
     v: Input<VpnProfile>,

@@ -11,6 +11,7 @@ import {
   missingFeature,
   PACKAGES,
 } from '../../src/main/packages';
+import { INSTALL_MARKER } from '../../src/shared/install';
 
 describe('missing-tool errors', () => {
   it('carry the feature through IPC as text', () => {
@@ -19,6 +20,16 @@ describe('missing-tool errors', () => {
     expect(missingFeature(overIpc)).toBe('rdp');
     expect(missingFeature('FreeRDP 3 is not installed.')).toBeUndefined();
     expect(missingFeature('x [install:toString]')).toBeUndefined();
+  });
+
+  it('carry every feature, the window strips the marker and reads it the same way', () => {
+    for (const feature of Object.keys(PACKAGES) as (keyof typeof PACKAGES)[]) {
+      const err = missingError(feature, 'L2TP needs xl2tpd.');
+      const overIpc = `Error invoking remote method 'vpn:up': Error: ${err.message}`;
+      expect(missingFeature(overIpc)).toBe(feature);
+      expect(INSTALL_MARKER.exec(overIpc)?.[1]).toBe(feature);
+      expect(err.message.replace(INSTALL_MARKER, '')).toBe('L2TP needs xl2tpd.');
+    }
   });
 });
 

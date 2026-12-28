@@ -110,11 +110,18 @@ export interface OpenvpnOptions {
   binDirs?: string[];
 }
 
+/** What this computer lacks for OpenVPN, as an error the app can offer to fix. */
+export function openvpnMissing(binDirs?: string[]): Error | undefined {
+  const missing = ['unshare', 'slirp4netns', 'openvpn'].filter((t) => !which(t, binDirs));
+  return missing.length
+    ? missingError('openvpn', `OpenVPN needs ${missing.join(', ')}.`)
+    : undefined;
+}
+
 export function createOpenvpnLauncher(opts: OpenvpnOptions): Launcher {
   return async (profile: VpnProfile, port: number): Promise<Tunnel> => {
-    for (const tool of ['unshare', 'slirp4netns', 'openvpn']) {
-      if (!which(tool, opts.binDirs)) throw missingError('openvpn', `${tool} is not installed.`);
-    }
+    const missing = openvpnMissing(opts.binDirs);
+    if (missing) throw missing;
     const dir = mkdtempSync(join(tmpdir(), 'mobalinux-ovpn-'));
     const resolv = join(dir, 'resolv.conf');
     writeFileSync(resolv, `nameserver ${SLIRP_DNS}\n`);
