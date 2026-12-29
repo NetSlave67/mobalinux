@@ -1050,7 +1050,9 @@ test.describe('VPN', () => {
       groupId: await optionValue('groupId', 'Behind VPN'),
     });
     await page.locator('.session', { hasText: 'internal' }).dblclick();
-    await expect(page.locator('#toast.error')).toContainText('wireproxy is not installed');
+    await expect(page.locator('#toast.error')).toContainText(
+      'Could not read /nonexistent/office.conf',
+    );
     await expect(page.locator('#vpns .dot.error')).toHaveCount(1);
     await expect(page.locator('.tab')).toHaveCount(0);
   });
@@ -1074,7 +1076,7 @@ test.describe('VPN', () => {
     await page.click('#add-vpn');
     const dlg = page.locator('dialog[open]');
     await dlg.locator('[name="kind"]').selectOption('wireguard');
-    await expect(dlg.locator('[name="routes"]')).toBeHidden();
+    await expect(dlg.locator('[name="routes"]')).toBeVisible();
     await fill({
       name: 'site',
       kind: 'openvpn',
@@ -1088,14 +1090,18 @@ test.describe('VPN', () => {
     await expect(dlg.locator('[name="routes"]')).toHaveValue('10.0.0.0/8 192.168.50.0/24');
     await dlg.getByRole('button', { name: 'Cancel' }).click();
 
-    // WireGuard here is a proxy, no namespace: a browser tab, but no terminal.
-    await expect(row('wg').getByTitle('Terminal inside this VPN')).toHaveCount(0);
-    await expect(row('wg').getByTitle('Browser through this VPN')).toHaveCount(1);
-    await expect(row('site').getByTitle('Terminal inside this VPN')).toHaveCount(1);
+    for (const name of ['wg', 'site']) {
+      await expect(row(name).getByTitle('Terminal inside this VPN')).toHaveCount(1);
+      await expect(row(name).getByTitle('Browser through this VPN')).toHaveCount(1);
+    }
 
     const menu = page.locator('.menu');
     await page.click('#new-local');
-    await expect(menu.getByRole('menuitem')).toHaveText([/On this computer/, /Inside site/]);
+    await expect(menu.getByRole('menuitem')).toHaveText([
+      /On this computer/,
+      /Inside wg/,
+      /Inside site/,
+    ]);
     await menu.getByRole('menuitem', { name: /On this computer/ }).click();
     await expect(page.locator('.tab.active')).toHaveText(/^Local/);
 
@@ -1103,7 +1109,7 @@ test.describe('VPN', () => {
     await expect(menu.getByRole('menuitem')).toHaveText([/Direct/, /Inside wg/, /Inside site/]);
     // Through a VPN that can't come up: an error, never a tab that goes direct.
     await menu.getByRole('menuitem', { name: /Inside wg/ }).click();
-    await expect(page.locator('#toast.error')).toContainText('wireproxy is not installed');
+    await expect(page.locator('#toast.error')).toContainText('Could not read /nonexistent/wg.conf');
     await expect(page.locator('.tab')).toHaveCount(1);
   });
 

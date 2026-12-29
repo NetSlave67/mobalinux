@@ -191,8 +191,7 @@ export class Store {
     } else {
       for (const k of ['server', 'username', 'ipsec'] as const) delete clean[k];
     }
-    // WireGuard's networks are the config's AllowedIPs.
-    if (clean.kind === 'wireguard' || !clean.routes?.length) delete clean.routes;
+    if (!clean.routes?.length) delete clean.routes;
     validateVpn(clean);
     const vpn = upsert(this.data.vpns, clean);
     this.persist();

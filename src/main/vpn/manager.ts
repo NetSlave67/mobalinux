@@ -8,6 +8,8 @@ export interface Tunnel {
   stop(): Promise<void>;
   /** Where to ask for a terminal inside the tunnel (see ns-shell), if it has one. */
   shellSocket?: string;
+  /** Why it has none, if it could have. */
+  shellError?: string;
 }
 
 /** Starts a tunnel that exposes a SOCKS5 proxy on 127.0.0.1:port. */
@@ -75,6 +77,11 @@ export class VpnManager extends EventEmitter<{ status: [VpnStatus] }> {
   /** The terminal socket of a tunnel that is up. */
   shellSocket(id: string): string | undefined {
     return this.entries.get(id)?.tunnel?.shellSocket;
+  }
+
+  /** Why a tunnel that is up has no terminal socket. */
+  shellError(id: string): string | undefined {
+    return this.entries.get(id)?.tunnel?.shellError;
   }
 
   async down(id: string): Promise<void> {

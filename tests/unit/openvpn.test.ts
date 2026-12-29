@@ -4,15 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  GUEST_IP,
-  GUEST_SOCKS_PORT,
   INNER_SCRIPT,
   createOpenvpnLauncher,
   dnsUpScript,
-  hostfwdRequest,
   routeArgs,
   unshareArgs,
 } from '../../src/main/vpn/openvpn';
+import { GUEST_IP, GUEST_SOCKS_PORT, hostfwdRequest } from '../../src/main/vpn/netns';
 
 let dir: string;
 beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'moba-ovpn-'))));

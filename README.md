@@ -81,11 +81,14 @@ runs your package manager (apt, pacman, dnf or zypper), then tries again.
 | Feature   | Needs                                                         | Debian / Ubuntu                                               | Arch                                |
 | --------- | ------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------- |
 | RDP       | FreeRDP 3                                                     | `freerdp3-x11` or `freerdp3-sdl`                              | `freerdp`                           |
-| WireGuard | `wireproxy` (bundled in release builds)                       | —                                                             | `wireproxy` (AUR) if not bundled    |
+| WireGuard | `wg` (wireguard-tools), `slirp4netns`; kernel WireGuard       | `wireguard-tools slirp4netns uidmap`                          | `wireguard-tools slirp4netns`       |
 | OpenVPN   | `openvpn`, `slirp4netns`, `unshare` (util-linux)              | `openvpn slirp4netns uidmap`                                  | `openvpn slirp4netns`               |
 | L2TP      | `xl2tpd`, `pppd`, `slirp4netns`, polkit; strongSwan for IPsec | `xl2tpd ppp slirp4netns strongswan-swanctl strongswan-charon` | `xl2tpd ppp slirp4netns strongswan` |
 
-OpenVPN needs unprivileged user namespaces, which are on by default on current Ubuntu,
+Without `wg` or kernel WireGuard (Linux 5.6+), WireGuard falls back to the bundled
+`wireproxy`: browser tabs and sessions still work, but not terminals.
+
+OpenVPN and WireGuard need unprivileged user namespaces, which are on by default on current Ubuntu,
 Debian and Arch kernels. On Ubuntu 24.04+ AppArmor may restrict them; see
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#troubleshooting).
 
@@ -113,10 +116,11 @@ If a VPN is down or fails, sessions behind it fail to connect. They never fall b
 your normal connection.
 
 To look around a site without saved sessions, use the terminal or globe button on the
-VPN's row: it brings the VPN up and opens a shell or a browser tab inside it. Terminals
-inside a VPN work for L2TP and OpenVPN; WireGuard (a proxy here, with no network of its
-own) gets browser tabs and sessions. Programs with windows can't open from such a terminal;
-command-line tools can.
+VPN's row: it brings the VPN up and opens a shell or a browser tab inside it. There
+`ping`, `nmap`, `traceroute` and `ssh` reach the far side and use the VPN's DNS. In
+WireGuard and OpenVPN terminals you are root of that private network only, so raw scans
+(`nmap -sS`) work too; in L2TP terminals you are yourself. Programs with windows can't open
+from such a terminal; command-line tools can.
 
 Saved passwords go into your desktop keyring (GNOME Keyring, KWallet, KeePassXC) through
 the Secret Service, never into the config file. This needs `secret-tool` (`libsecret-tools`

@@ -7,7 +7,7 @@ import { INSTALL_MARKER } from '../shared/install';
 import type { InstallPlan } from '../shared/types';
 import { which } from './vpn/process';
 
-export type Feature = 'rdp' | 'openvpn' | 'l2tp' | 'ipsec' | 'keyring';
+export type Feature = 'rdp' | 'openvpn' | 'wireguard' | 'l2tp' | 'ipsec' | 'keyring';
 export type Manager = 'apt' | 'pacman' | 'dnf' | 'zypper';
 
 const SBIN = ['/usr/local/sbin', '/usr/sbin', '/sbin', '/usr/bin', '/bin'];
@@ -15,6 +15,7 @@ const SBIN = ['/usr/local/sbin', '/usr/sbin', '/sbin', '/usr/bin', '/bin'];
 export const FEATURE_NAMES: Record<Feature, string> = {
   rdp: 'FreeRDP 3 (RDP sessions)',
   openvpn: 'OpenVPN tunnels',
+  wireguard: 'WireGuard tunnels with terminals',
   l2tp: 'L2TP tunnels',
   ipsec: 'L2TP/IPsec (strongSwan)',
   keyring: 'saved passwords (secret-tool)',
@@ -32,6 +33,12 @@ export const PACKAGES: Record<Feature, Record<Manager, string[]>> = {
     pacman: ['openvpn', 'slirp4netns'],
     dnf: ['openvpn', 'slirp4netns'],
     zypper: ['openvpn', 'slirp4netns'],
+  },
+  wireguard: {
+    apt: ['wireguard-tools', 'slirp4netns', 'uidmap'],
+    pacman: ['wireguard-tools', 'slirp4netns'],
+    dnf: ['wireguard-tools', 'slirp4netns'],
+    zypper: ['wireguard-tools', 'slirp4netns'],
   },
   l2tp: {
     apt: ['xl2tpd', 'ppp', 'slirp4netns'],

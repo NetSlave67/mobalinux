@@ -300,9 +300,8 @@ function editVpn(id?: string): void {
       },
       {
         name: 'routes',
-        label: 'Through the VPN: only these networks (empty: all traffic)',
+        label: 'Through the VPN: only these networks (empty: as the VPN sets it)',
         placeholder: '10.0.0.0/8 192.168.50.0/24',
-        when: { kind: ['l2tp', 'openvpn'] },
       },
     ],
     {
@@ -639,15 +638,7 @@ function renderVpns(): void {
         h('span', { className: 'name', textContent: v.name }),
         h('span', { className: 'tag', textContent: VPN_TAGS[v.kind] }),
         actions(
-          ...(v.kind === 'wireguard'
-            ? []
-            : [
-                [
-                  'terminal',
-                  'Terminal inside this VPN',
-                  () => void openLocalTerminal(v),
-                ] satisfies [IconName, string, () => void],
-              ]),
+          ['terminal', 'Terminal inside this VPN', () => void openLocalTerminal(v)],
           ['web', 'Browser through this VPN', () => void guard(() => openBlankBrowser(v))],
           ['edit', 'Edit', () => editVpn(v.id)],
           ['trash', 'Delete', () => confirmDelete(`VPN ${v.name}`, () => moba.deleteVpn(v.id))],
@@ -1032,12 +1023,7 @@ for (const id of ['#new-web', '#empty-web']) {
 }
 for (const id of ['#new-local', '#empty-local']) {
   $(id).onclick = () =>
-    openWhere(
-      $(id),
-      'On this computer',
-      config.vpns.filter((v) => v.kind !== 'wireguard'),
-      (v) => openLocalTerminal(v),
-    );
+    openWhere($(id), 'On this computer', config.vpns, (v) => openLocalTerminal(v));
 }
 // Ctrl+Shift+T (local terminal) and Ctrl+Shift+B (browser) work from anywhere, even in a terminal.
 addEventListener(

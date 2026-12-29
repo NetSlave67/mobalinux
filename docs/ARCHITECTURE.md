@@ -27,10 +27,8 @@ a VPN connect through that proxy; nothing else on the machine can see the tunnel
  Host routing table, DNS, other apps: unchanged
 ```
 
-**WireGuard** runs through [wireproxy](https://github.com/pufferffish/wireproxy), a
-userspace WireGuard client with a built-in SOCKS5 server. No tun device, no root.
-
-**OpenVPN** needs a tun device, so it runs inside a rootless namespace:
+**OpenVPN** and **WireGuard** need an interface of their own, so they run inside a rootless
+namespace (`src/main/vpn/netns.ts`):
 
 1. `unshare --user --map-root-user --net --mount --pid` creates an empty network namespace
    where OpenVPN is root.
@@ -38,6 +36,13 @@ userspace WireGuard client with a built-in SOCKS5 server. No tun device, no root
    server) and forwards `127.0.0.1:<port>` on the host to the namespace.
 3. OpenVPN connects and installs its routes inside the namespace only. Pushed DNS servers
    go into a bind-mounted `/etc/resolv.conf` that only the namespace sees.
+   WireGuard: the namespace's root may create a kernel `wg0` there. The config is read in
+   the app (`Address`, `DNS`, `MTU` taken out; `PostUp` and other scripts are never run),
+   loaded with `wg setconf` (endpoint names are looked up through slirp's DNS), and the
+   copy with the private key is deleted. Like wg-quick, the tunnel's own UDP packets carry
+   a fwmark that skips its routes (table 51820), so a `0.0.0.0/0` peer works. The UDP
+   socket belongs to the namespace, so it leaves through slirp4netns: the host's own
+   WireGuard, routes and interfaces are untouched.
 4. A small SOCKS5 server (`src/main/vpn/socks-server.ts`, run with Electron's bundled
    Node) listens inside the namespace, on slirp's address only (not on the VPN's, where
    the far side could use it as a proxy). DNS lookups and connections happen there.
@@ -47,9 +52,16 @@ userspace WireGuard client with a built-in SOCKS5 server. No tun device, no root
    Nothing new listens on the network and no further password is needed.
 
 **Routes.** By default everything from inside the namespace goes through the tunnel
-(OpenVPN: whatever the server pushes). With "only these networks", L2TP adds those routes
+(OpenVPN: whatever the server pushes; WireGuard: the peers' `AllowedIPs`). With "only these networks", L2TP adds those routes
 via `ppp0` (plus the DNS servers the VPN gave) and keeps the default route via slirp;
-OpenVPN gets `--route` for each and ignores a pushed `redirect-gateway`.
+OpenVPN gets `--route` for each and ignores a pushed `redirect-gateway`; WireGuard routes
+those instead of `AllowedIPs` (which still decide what the peer may send).
+
+**WireGuard without the kernel.** Where `wg` is missing or the kernel has no WireGuard (or
+its module isn't loaded: a user namespace can't load modules), WireGuard falls back to
+[wireproxy](https://github.com/pufferffish/wireproxy), a userspace client with a SOCKS5
+server, bundled in release builds. Browser tabs and sessions work; a terminal explains
+what is missing and offers to install it.
 
 When MobaLinux exits, the namespace's init process dies and the kernel tears everything
 down (`--kill-child`).

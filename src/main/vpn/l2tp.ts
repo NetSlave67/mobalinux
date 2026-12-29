@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { vpnSecretId, type VpnProfile } from '../../shared/types';
 import type { Launcher, Tunnel } from './manager';
-import { GUEST_IP, GUEST_SOCKS_PORT, hostfwdRequest, slirpCall } from './openvpn';
+import { GUEST_IP, GUEST_SOCKS_PORT, hostfwdRequest, slirpCall } from './netns';
 import { missingError } from '../packages';
 import { which } from './process';
 

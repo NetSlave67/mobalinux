@@ -74,7 +74,7 @@ const ptyDir = ((): string | undefined => {
   }
 })();
 const vpn = new VpnManager({
-  wireguard: createWireguardLauncher(binDirs),
+  wireguard: createWireguardLauncher({ nodePath: process.execPath, socksScript, binDirs, ptyDir }),
   openvpn: createOpenvpnLauncher({ nodePath: process.execPath, socksScript, binDirs, ptyDir }),
   l2tp: createL2tpLauncher({
     nodePath: process.execPath,
@@ -298,12 +298,9 @@ function registerIpc(): void {
         return tabId;
       }
       const profile = store.vpn(vpnId);
-      if (profile.kind === 'wireguard') {
-        throw new Error('WireGuard VPNs have no terminal: use a browser tab or a session.');
-      }
       await vpn.up(profile);
       const socket = vpn.shellSocket(vpnId);
-      if (!socket) throw new Error(`${profile.name} has no terminal`);
+      if (!socket) throw new Error(vpn.shellError(vpnId) ?? `${profile.name} has no terminal`);
       const env = shellEnv(process.env);
       // The desktop's sockets are not reachable from inside (another network, another /run).
       for (const k of ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'SSH_AUTH_SOCK'])

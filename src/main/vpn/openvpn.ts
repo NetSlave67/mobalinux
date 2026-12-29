@@ -1,19 +1,13 @@
 // OpenVPN needs a tun device and routes, so it runs inside a rootless network
-// namespace (unshare + slirp4netns). The host's routing table never changes; the
-// only way into the tunnel is a SOCKS5 port forwarded to 127.0.0.1 on the host.
-import { mkdtempSync, readlinkSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-import net from 'node:net';
+// namespace (see netns.ts). The host's routing table never changes.
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { VpnProfile } from '../../shared/types';
 import type { Launcher, Tunnel } from './manager';
 import { missingError } from '../packages';
-import { runUntilReady, which } from './process';
-
-export const GUEST_IP = '10.0.2.100';
-export const GUEST_SOCKS_PORT = 1080;
-const SLIRP_DNS = '10.0.2.3';
+import { GUEST_IP, GUEST_SOCKS_PORT, SLIRP_DNS, UNSHARE_FLAGS, startNamespace } from './netns';
+import { which } from './process';
 
 /**
  * Runs as root inside the namespace. Args: dir, config, node, socks-script, node-pty dir (for
@@ -70,65 +64,18 @@ export function unshareArgs(
   pty = '',
   extra: string[] = [],
 ): string[] {
-  return [
-    '--user',
-    '--map-root-user',
-    '--net',
-    '--mount',
-    '--pid',
-    '--fork',
-    '--kill-child',
-    'sh',
-    '-c',
-    INNER_SCRIPT,
-    'sh',
-    dir,
-    config,
-    node,
-    socks,
-    pty,
-    ...extra,
-  ];
+  return [...UNSHARE_FLAGS, ...innerCommand(dir, config, node, socks, pty, extra)];
 }
 
-export function hostfwdRequest(hostPort: number): string {
-  return JSON.stringify({
-    execute: 'add_hostfwd',
-    arguments: {
-      proto: 'tcp',
-      host_addr: '127.0.0.1',
-      host_port: hostPort,
-      guest_addr: GUEST_IP,
-      guest_port: GUEST_SOCKS_PORT,
-    },
-  });
-}
-
-export function slirpCall(apiSocket: string, request: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const sock = net.connect(apiSocket, () => sock.end(request));
-    let out = '';
-    sock.on('data', (d) => (out += d));
-    sock.on('error', reject);
-    sock.on('close', () => {
-      try {
-        const res = JSON.parse(out);
-        if (res.error)
-          reject(new Error(`slirp4netns: ${res.error.desc ?? JSON.stringify(res.error)}`));
-        else resolve();
-      } catch {
-        reject(new Error(`slirp4netns: unexpected reply ${out}`));
-      }
-    });
-  });
-}
-
-async function waitFor(check: () => boolean, what: string, ms = 10_000): Promise<void> {
-  const until = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > until) throw new Error(`Timed out waiting for ${what}`);
-    await new Promise((r) => setTimeout(r, 50));
-  }
+function innerCommand(
+  dir: string,
+  config: string,
+  node: string,
+  socks: string,
+  pty: string,
+  extra: string[],
+): string[] {
+  return ['sh', '-c', INNER_SCRIPT, 'sh', dir, config, node, socks, pty, ...extra];
 }
 
 export interface OpenvpnOptions {
@@ -157,68 +104,20 @@ export function createOpenvpnLauncher(opts: OpenvpnOptions): Launcher {
     writeFileSync(resolv, `nameserver ${SLIRP_DNS}\n`);
     writeFileSync(join(dir, 'dns-up.sh'), dnsUpScript(resolv), { mode: 0o700 });
 
-    const ns = runUntilReady(
-      'unshare',
-      unshareArgs(
+    return startNamespace({
+      dir,
+      command: innerCommand(
         dir,
         profile.configPath,
         opts.nodePath,
         opts.socksScript,
-        opts.ptyDir,
+        opts.ptyDir ?? '',
         routeArgs(profile.routes),
       ),
-      /^READY$/m,
-      { timeoutMs: 90_000 },
-    );
-    const pid = ns.child.pid;
-    let slirp: ReturnType<typeof spawn> | undefined;
-    const cleanup = async (): Promise<void> => {
-      await ns.stop();
-      slirp?.kill('SIGTERM');
-      rmSync(dir, { recursive: true, force: true });
-    };
-
-    try {
-      if (!pid) throw new Error('Could not start network namespace');
-      const ownNet = readlinkSync('/proc/self/ns/net');
-      await waitFor(() => {
-        try {
-          return readlinkSync(`/proc/${pid}/ns/net`) !== ownNet;
-        } catch {
-          return false;
-        }
-      }, 'network namespace');
-
-      const api = join(dir, 'slirp.sock');
-      slirp = spawn(
-        which('slirp4netns', opts.binDirs)!,
-        [
-          '--configure',
-          '--mtu=65520',
-          '--disable-host-loopback',
-          '--api-socket',
-          api,
-          String(pid),
-          'tap0',
-        ],
-        { stdio: 'ignore' },
-      );
-      await waitFor(() => existsSync(api), 'slirp4netns');
-      await slirpCall(api, hostfwdRequest(port));
-      writeFileSync(join(dir, 'net-ready'), '');
-      await ns.ready;
-    } catch (err) {
-      await cleanup();
-      throw err;
-    }
-
-    return {
-      onExit: (cb) =>
-        ns.child.once('exit', (code) =>
-          cb(code ? new Error(`OpenVPN namespace exited (${code})`) : undefined),
-        ),
-      stop: cleanup,
-      shellSocket: opts.ptyDir ? join(dir, 'shell.sock') : undefined,
-    };
+      port,
+      name: 'OpenVPN',
+      binDirs: opts.binDirs,
+      shells: !!opts.ptyDir,
+    });
   };
 }

@@ -148,12 +148,12 @@ describe('Store', () => {
     expect(w.server).toBeUndefined();
   });
 
-  it('keeps routes for L2TP and OpenVPN only', () => {
+  it('keeps routes, and drops an empty list', () => {
     const s = make();
     const o = s.saveVpn({ name: 'o', kind: 'openvpn', configPath: '/o', routes: ['10.0.0.0/8'] });
     expect(o.routes).toEqual(['10.0.0.0/8']);
     const w = s.saveVpn({ ...o, kind: 'wireguard' });
-    expect(w.routes).toBeUndefined();
+    expect(w.routes).toEqual(['10.0.0.0/8']);
     const e = s.saveVpn({ name: 'e', kind: 'openvpn', configPath: '/e', routes: [] });
     expect(e.routes).toBeUndefined();
   });
