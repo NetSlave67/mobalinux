@@ -92,8 +92,9 @@ mount --bind "$dir/resolv.conf" /etc/resolv.conf
 # ping in terminals inside the VPN.
 echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range 2>/dev/null || true
 ip link add wg0 type wireguard 2>"$dir/err" || fail "This kernel has no WireGuard: $(cat "$dir/err")"
-# Endpoint names are looked up now, through slirp4netns's DNS.
-wg setconf wg0 "$dir/wg.conf" 2>"$dir/err" || fail "$(cat "$dir/err")"
+# Endpoint names are looked up now, through slirp4netns's DNS. Through a pipe: Ubuntu's
+# AppArmor profile lets wg open files under /etc/wireguard only.
+cat "$dir/wg.conf" | wg setconf wg0 /dev/stdin 2>"$dir/err" || fail "$(cat "$dir/err")"
 rm -f "$dir/wg.conf"
 wg set wg0 fwmark 51820
 for a in $addrs; do

@@ -40,7 +40,7 @@ const SITE = `set -e
 d=$1 peer=$2 node=$3
 while [ ! -e "$d/site-ready" ]; do sleep 0.05; done
 ip link add wg0 type wireguard
-wg set wg0 private-key "$d/site.key" listen-port 51820 peer "$peer" allowed-ips 10.9.0.2/32
+cat "$d/site.key" | wg set wg0 private-key /dev/stdin listen-port 51820 peer "$peer" allowed-ips 10.9.0.2/32
 ip address add 10.9.0.1/24 dev wg0
 ip link set wg0 up
 exec "$node" -e "require('net').createServer((s) => s.end('hello from the site')).listen(9000, '10.9.0.1', () => console.log('READY'))"
