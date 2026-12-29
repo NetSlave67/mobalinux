@@ -53,7 +53,8 @@ describe('Vault', () => {
     await vault().create('master-pw-1', { s1: 'router-secret' });
     const text = readFileSync(file, 'utf8');
     expect(text).not.toContain('router-secret');
-    expect(text).not.toContain('s1');
+    // Ids are secret too (as a JSON key; random base64 may contain the letters).
+    expect(text).not.toContain('"s1"');
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 

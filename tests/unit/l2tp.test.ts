@@ -88,10 +88,11 @@ case "$FAKE_MODE" in
   cancel) exit 126 ;;
   fail) echo "ERROR IPsec failed: check the server address and the pre-shared key"; echo "  charon.log: no proposal"; exit 1 ;;
 esac
+# Before READY: the test reads it as soon as the tunnel is up.
+ls "$dir" > "$dir/../seen"
 echo NET-READY
 echo "STEP Starting L2TP"
 echo READY
-ls "$dir" > "$dir/../seen"
 cat >/dev/null
 echo stopped > "$dir/../stopped"
 `;
