@@ -1,6 +1,8 @@
 // Minimal SOCKS5 server (no auth, CONNECT only). It runs inside the VPN network
 // namespace, so every connection and DNS lookup it makes goes through the tunnel.
 import net from 'node:net';
+import type * as Pty from 'node-pty';
+import { serveShells } from './ns-shell';
 
 const VERSION = 5;
 const REPLY = { ok: 0, fail: 1, notAllowed: 2, refused: 5, cmdUnsupported: 7, addrUnsupported: 8 };
@@ -84,7 +86,24 @@ export function createSocksServer(): net.Server {
   return net.createServer(handle);
 }
 
+/**
+ * Args: host port [shell-socket node-pty-dir]. With the last two it also starts terminals
+ * inside the namespace (see ns-shell). READY once everything listens.
+ */
 if (typeof require !== 'undefined' && require.main === module) {
-  const [host = '0.0.0.0', port = '1080'] = process.argv.slice(2);
-  createSocksServer().listen(Number(port), host, () => process.stdout.write('READY\n'));
+  const [host = '0.0.0.0', port = '1080', shellSocket, ptyDir] = process.argv.slice(2);
+  // A terminal problem (say node-pty can't load) must not take the tunnel down.
+  const shells = async (): Promise<void> => {
+    if (!shellSocket || !ptyDir) return;
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- a path known only at run time
+      await serveShells(shellSocket, require(ptyDir) as typeof Pty);
+    } catch (err) {
+      process.stderr.write(`Terminals unavailable: ${(err as Error).message}\n`);
+    }
+  };
+  void Promise.all([
+    new Promise<void>((resolve) => createSocksServer().listen(Number(port), host, resolve)),
+    shells(),
+  ]).then(() => process.stdout.write('READY\n'));
 }

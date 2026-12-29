@@ -11,8 +11,8 @@ import {
   type WebContents,
 } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { basename } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { shell as desktop } from 'electron';
 import type { Progress, RemoteFs } from './sftp';
@@ -20,11 +20,12 @@ import { SshTabs } from './ssh-tabs';
 import { ExternalEdits } from './external-edit';
 import { Log } from './log';
 import { TelnetConnection } from './telnet';
-import { LocalShell } from './local-shell';
+import { LocalShell, shellEnv, userShell } from './local-shell';
+import { NsShell } from './vpn/ns-shell';
 import { detectEditors, launchEditor } from './editors';
 import { installedMonoFonts } from './fonts';
 import { which } from './vpn/process';
-import { vpnSecretId, type Settings, type VpnSecret } from '../shared/types';
+import { vpnSecretId, type Settings, type VpnProfile, type VpnSecret } from '../shared/types';
 
 import { findFreerdp, launchRdp, rdpArgs } from './rdp';
 import { bundle, install, installPlan, missingError, PACKAGES, type Feature } from './packages';
@@ -63,12 +64,22 @@ const credentials = new Credentials(secrets, vault);
 
 const binDirs = [join(process.resourcesPath, 'bin'), join(app.getAppPath(), 'vendor/bin')];
 const socksScript = join(__dirname, 'socks-server.cjs').replace('app.asar', 'app.asar.unpacked');
+/** node-pty, for terminals inside a VPN (loaded there by the SOCKS relay, outside the asar). */
+const ptyDir = ((): string | undefined => {
+  try {
+    const pkg = createRequire(__filename).resolve('node-pty/package.json');
+    return dirname(pkg).replace('app.asar', 'app.asar.unpacked');
+  } catch {
+    return undefined;
+  }
+})();
 const vpn = new VpnManager({
   wireguard: createWireguardLauncher(binDirs),
-  openvpn: createOpenvpnLauncher({ nodePath: process.execPath, socksScript, binDirs }),
+  openvpn: createOpenvpnLauncher({ nodePath: process.execPath, socksScript, binDirs, ptyDir }),
   l2tp: createL2tpLauncher({
     nodePath: process.execPath,
     socksScript,
+    ptyDir,
     secret: (id) => credentials.get(id),
     log: (message) => log.write('vpn', message),
   }),
@@ -270,21 +281,44 @@ function registerIpc(): void {
       }
     },
   );
-  handle('local:open', (cols: number, rows: number, tabId: string = randomUUID()) => {
-    if (telnets.has(tabId)) throw new Error('This tab is already open');
-    const shell = LocalShell.open(
-      { cols, rows },
-      {
-        data: (text) => send('ssh:data', tabId, text),
-        close: (reason) => {
+  /** vpnId: a shell inside that VPN (brought up first), not on this computer's network. */
+  handle(
+    'local:open',
+    async (cols: number, rows: number, tabId: string = randomUUID(), vpnId?: string) => {
+      if (telnets.has(tabId)) throw new Error('This tab is already open');
+      const events = {
+        data: (text: string) => send('ssh:data', tabId, text),
+        close: (reason: string) => {
           telnets.delete(tabId);
           send('ssh:exit', tabId, reason);
         },
-      },
-    );
-    telnets.set(tabId, shell);
-    return tabId;
-  });
+      };
+      if (!vpnId) {
+        telnets.set(tabId, LocalShell.open({ cols, rows }, events));
+        return tabId;
+      }
+      const profile = store.vpn(vpnId);
+      if (profile.kind === 'wireguard') {
+        throw new Error('WireGuard VPNs have no terminal: use a browser tab or a session.');
+      }
+      await vpn.up(profile);
+      const socket = vpn.shellSocket(vpnId);
+      if (!socket) throw new Error(`${profile.name} has no terminal`);
+      const env = shellEnv(process.env);
+      // The desktop's sockets are not reachable from inside (another network, another /run).
+      for (const k of ['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'SSH_AUTH_SOCK'])
+        delete env[k];
+      env.MOBALINUX_VPN = profile.name;
+      const shell = NsShell.open(
+        socket,
+        { cols, rows, shell: userShell(), cwd: homedir(), env },
+        profile.name,
+        events,
+      );
+      telnets.set(tabId, shell);
+      return tabId;
+    },
+  );
   ipcMain.on('ssh:stats', (_e, id: string, on: boolean) =>
     on ? sshTabs.startStats(id) : sshTabs.stopStats(id),
   );
@@ -423,8 +457,11 @@ function registerIpc(): void {
     });
   });
 
-  /** A browser tab without a saved session: direct, no VPN. */
-  handle('web:blank', () => ({ partition: DIRECT, url: 'about:blank' }));
+  /** A browser tab without a saved session: direct, or through a VPN. */
+  handle('web:blank', async (vpnId?: string) => ({
+    partition: vpnId ? await vpnWeb(store.vpn(vpnId)) : DIRECT,
+    url: 'about:blank',
+  }));
   // Through the main process: works the same on X11 and Wayland, and needs no permission.
   handle('clipboard:read', () => clipboard.readText());
   handle('clipboard:write', (text: string) => clipboard.writeText(String(text)));
@@ -432,15 +469,19 @@ function registerIpc(): void {
   handle('web:open', async (sessionId: string) => {
     const s = store.session(sessionId);
     const profile = store.vpnFor(sessionId);
-    if (!profile) return { partition: DIRECT, url: s.url };
-    const port = await vpn.up(profile);
-    const partition = vpnPartition(profile.id);
-    await electronSession
-      .fromPartition(partition)
-      .setProxy({ proxyRules: `socks5://127.0.0.1:${port}` });
-    partitions.add(partition);
-    return { partition, url: s.url };
+    return { partition: profile ? await vpnWeb(profile) : DIRECT, url: s.url };
   });
+}
+
+/** Brings the VPN up and returns the browser partition that goes through it. */
+async function vpnWeb(profile: VpnProfile): Promise<string> {
+  const port = await vpn.up(profile);
+  const partition = vpnPartition(profile.id);
+  await electronSession
+    .fromPartition(partition)
+    .setProxy({ proxyRules: `socks5://127.0.0.1:${port}` });
+  partitions.add(partition);
+  return partition;
 }
 
 vpn.on('status', (status) => {

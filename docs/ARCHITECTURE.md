@@ -39,7 +39,17 @@ userspace WireGuard client with a built-in SOCKS5 server. No tun device, no root
 3. OpenVPN connects and installs its routes inside the namespace only. Pushed DNS servers
    go into a bind-mounted `/etc/resolv.conf` that only the namespace sees.
 4. A small SOCKS5 server (`src/main/vpn/socks-server.ts`, run with Electron's bundled
-   Node) listens inside the namespace. DNS lookups and connections happen there.
+   Node) listens inside the namespace, on slirp's address only (not on the VPN's, where
+   the far side could use it as a proxy). DNS lookups and connections happen there.
+5. The same process starts terminals inside the namespace (`src/main/vpn/ns-shell.ts`):
+   the app asks over a Unix socket in the tunnel's 0700 work dir (Unix sockets work across
+   network namespaces), and it spawns the user's shell in a pseudo-terminal with node-pty.
+   Nothing new listens on the network and no further password is needed.
+
+**Routes.** By default everything from inside the namespace goes through the tunnel
+(OpenVPN: whatever the server pushes). With "only these networks", L2TP adds those routes
+via `ppp0` (plus the DNS servers the VPN gave) and keeps the default route via slirp;
+OpenVPN gets `--route` for each and ignores a pushed `redirect-gateway`.
 
 When MobaLinux exits, the namespace's init process dies and the kernel tears everything
 down (`--kill-child`).
@@ -53,7 +63,8 @@ and IPsec lives in the kernel. Connecting runs one root helper through `pkexec`:
 2. Inside, on a private `/run` and `/etc/resolv.conf`: strongSwan's charon (IKEv1 PSK,
    transport mode for UDP 1701) when IPsec is on, then xl2tpd, which starts pppd.
 3. Once `ppp0` has an address, the default route in the namespace goes through it and the
-   SOCKS5 server starts there as the user again (`setpriv`), not as root.
+   SOCKS5 server starts there as the user again (`setpriv`), not as root. The namespace
+   gets its own `/proc`, and `ping_group_range` so `ping` works there without root.
 
 The configs (with the password and PSK) are written by the app into a 0700 directory under
 `$XDG_RUNTIME_DIR` and deleted when the tunnel stops. The scripts are passed as arguments

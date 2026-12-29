@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { vpnSecretId, type VpnProfile } from '../../shared/types';
 import type { Launcher, Tunnel } from './manager';
-import { GUEST_SOCKS_PORT, hostfwdRequest, slirpCall } from './openvpn';
+import { GUEST_IP, GUEST_SOCKS_PORT, hostfwdRequest, slirpCall } from './openvpn';
 import { missingError } from '../packages';
 import { which } from './process';
 
@@ -32,7 +32,8 @@ const CHARON = [
 
 /**
  * Runs as root in the host namespace. Args: inner-script dir uid gid node socks server ipsec
- * charon slirp. (pkexec clears the environment, so the inner script comes as an argument.)
+ * charon slirp routes pty. (routes: CIDRs, space-separated, or empty for everything. pty:
+ * node-pty's dir, for terminals inside, or empty.) (pkexec clears the environment, so the inner script comes as an argument.)
  */
 export const HELPER = `set -u
 inner=$1
@@ -77,7 +78,7 @@ exit $code
 
 /** Runs as root inside the new namespaces. Same args as HELPER. */
 export const INNER = `set -u
-dir=$1 uid=$2 gid=$3 node=$4 socks=$5 server=$6 ipsec=$7 charon=$8
+dir=$1 uid=$2 gid=$3 node=$4 socks=$5 server=$6 ipsec=$7 charon=$8 routes=\${10:-} pty=\${11:-}
 xl= ch= sk=
 alive() { s=$(awk '/^State:/ { print $2 }' "/proc/$1/status" 2>/dev/null); [ -n "$s" ] && [ "$s" != Z ]; }
 # Hang up properly, so the server frees the session: xl2tpd tells it and stops pppd, and
@@ -108,6 +109,8 @@ cd "$dir" || fail "Could not open the work directory"
 mount -t tmpfs tmpfs /run || fail "Could not set up the namespace"
 # Our own /proc: the one we inherited shows the host's process ids, not this namespace's.
 mount -t proc proc /proc || fail "Could not set up the namespace"
+# ping without root, in terminals inside the VPN.
+echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range 2>/dev/null || true
 mkdir -p "$dir" && mount --no-canonicalize --bind . "$dir" || fail "Could not set up the namespace"
 cd /
 mkdir -p /run/xl2tpd "$(dirname "$resolv")"
@@ -138,11 +141,20 @@ until ip -4 addr show ppp0 2>/dev/null | grep -q inet; do
   sleep 0.05
 done
 ip route add "$server" via 10.0.2.2 dev tap0 2>/dev/null || true
-ip route replace default dev ppp0 || fail "Could not route through the tunnel"
+if [ -n "$routes" ]; then
+  # Only these networks through the tunnel (and the DNS servers it gave us); the rest goes
+  # out through slirp4netns, like the host's own traffic.
+  for r in $routes; do ip route replace "$r" dev ppp0 || fail "Could not add the route $r"; done
+  for n in $(sed -n 's/^nameserver[[:space:]]*//p' "$dir/etc-ppp/resolv.conf" 2>/dev/null); do
+    ip route replace "$n" dev ppp0 2>/dev/null || true
+  done
+else
+  ip route replace default dev ppp0 || fail "Could not route through the tunnel"
+fi
 [ -s "$dir/etc-ppp/resolv.conf" ] && cat "$dir/etc-ppp/resolv.conf" > /etc/resolv.conf
 # The SOCKS server prints READY once it is listening: only then is the tunnel usable.
 setpriv --reuid="$uid" --regid="$gid" --clear-groups env ELECTRON_RUN_AS_NODE=1 HOME=/ \\
-  "$node" "$socks" 0.0.0.0 ${GUEST_SOCKS_PORT} &
+  "$node" "$socks" ${GUEST_IP} ${GUEST_SOCKS_PORT} "$dir/shell.sock" "$pty" &
 sk=$!
 # Watch the link: a dropped connection (or a SOCKS server that died) closes the tunnel.
 while alive "$sk" && ip link show ppp0 >/dev/null 2>&1; do sleep 0.5; done
@@ -262,6 +274,8 @@ export interface L2tpOptions {
   pkexec?: string;
   addForward?(apiSocket: string, port: number): Promise<void>;
   runtimeDir?: string;
+  /** node-pty's directory: terminals inside the VPN. */
+  ptyDir?: string;
 }
 
 /** What this computer lacks to connect the profile, as an error the app can offer to fix. */
@@ -325,6 +339,8 @@ export function createL2tpLauncher(opts: L2tpOptions): Launcher {
       profile.ipsec ? '1' : '0',
       charon || '-',
       which('slirp4netns', SBIN) ?? 'slirp4netns',
+      (profile.routes ?? []).join(' '),
+      opts.ptyDir ?? '',
     ];
     const child = spawn(pkexec!, ['/bin/sh', '-c', HELPER, 'sh', INNER, ...args], {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -395,6 +411,7 @@ export function createL2tpLauncher(opts: L2tpOptions): Launcher {
           cb(code ? new Error(errorText || `L2TP tunnel closed (${code})`) : undefined),
         ),
       stop: cleanup,
+      shellSocket: opts.ptyDir ? join(dir, 'shell.sock') : undefined,
     };
   };
 }

@@ -10,7 +10,12 @@ inside the app.
 - **Local terminal**: a shell on this computer in a tab, no saved session needed (the
   terminal button at the end of the tab bar, or Ctrl+Shift+T).
 - **Browser tab**: a blank page to type any address or a search into (the globe button, or
-  Ctrl+Shift+B). It goes out directly, not through a VPN.
+  Ctrl+Shift+B).
+- **Inside a VPN**: open a terminal or a browser tab inside a VPN, from its row in the VPN
+  list or from the terminal and globe buttons. The terminal is a shell on the VPN's network:
+  `ping`, `nmap`, `traceroute`, `ssh` and `curl` reach the far side and use its DNS, while
+  your computer's own connections (say a WireGuard you need to reach the client) stay as
+  they are. Ctrl+Shift+T and Ctrl+Shift+B always open on this computer.
 - **Copy and paste in terminals**: Ctrl+Shift+C / Ctrl+Shift+V, or Ctrl+C with text selected
   and Ctrl+V; Ctrl+C with nothing selected still interrupts. Right-click for a menu, also
   in the file editor, text fields and web pages.
@@ -52,7 +57,9 @@ inside the app.
 - **Export and import**: groups and sessions to a file, for backups or another computer.
   With passwords included, the whole file is encrypted with a password you choose.
 - **App-scoped VPNs**: WireGuard, OpenVPN and L2TP (with or without IPsec) tunnels that only MobaLinux uses. Your
-  system routes, DNS and other apps are never touched.
+  system routes, DNS and other apps are never touched. For L2TP and OpenVPN you can send
+  only some networks through the tunnel (say `10.0.0.0/8 192.168.50.0/24`) and let the rest
+  of the VPN's terminals and tabs go out normally. Several VPNs can be up at once.
 
 ## Install
 
@@ -104,6 +111,12 @@ doesn't use them and runs its own copies inside the tunnel's namespace.
 
 If a VPN is down or fails, sessions behind it fail to connect. They never fall back to
 your normal connection.
+
+To look around a site without saved sessions, use the terminal or globe button on the
+VPN's row: it brings the VPN up and opens a shell or a browser tab inside it. Terminals
+inside a VPN work for L2TP and OpenVPN; WireGuard (a proxy here, with no network of its
+own) gets browser tabs and sessions. Programs with windows can't open from such a terminal;
+command-line tools can.
 
 Saved passwords go into your desktop keyring (GNOME Keyring, KWallet, KeePassXC) through
 the Secret Service, never into the config file. This needs `secret-tool` (`libsecret-tools`

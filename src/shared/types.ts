@@ -39,6 +39,12 @@ export interface VpnProfile {
   /** L2TP: a password / pre-shared key is saved (keyring or vault), set by the main process. */
   hasPassword?: boolean;
   hasPsk?: boolean;
+  /**
+   * L2TP and OpenVPN: only these IPv4 networks (CIDR) go through the tunnel; the rest of the
+   * VPN's terminals and tabs go out directly. Empty: everything (OpenVPN: what the server
+   * pushes).
+   */
+  routes?: string[];
 }
 
 /** Keyring/vault ids for an L2TP profile's secrets. */

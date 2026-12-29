@@ -15,14 +15,20 @@ export const GUEST_IP = '10.0.2.100';
 export const GUEST_SOCKS_PORT = 1080;
 const SLIRP_DNS = '10.0.2.3';
 
-/** Runs as root inside the namespace. Args: dir, config, node, socks-script. */
+/**
+ * Runs as root inside the namespace. Args: dir, config, node, socks-script, node-pty dir (for
+ * terminals inside; may be empty), then extra openvpn options.
+ */
 export const INNER_SCRIPT = `set -eu
-dir=$1 config=$2 node=$3 socks=$4
+dir=$1 config=$2 node=$3 socks=$4 pty=$5
+shift 5
 while [ ! -e "$dir/net-ready" ]; do sleep 0.1; done
 mount --bind "$dir/resolv.conf" /etc/resolv.conf
+# ping in terminals inside the VPN.
+echo "0 2147483647" > /proc/sys/net/ipv4/ping_group_range 2>/dev/null || true
 cd "$(dirname "$config")"
 openvpn --config "$config" --script-security 2 --up "$dir/dns-up.sh" \\
-  --log "$dir/openvpn.log" --writepid "$dir/openvpn.pid" --daemon
+  --log "$dir/openvpn.log" --writepid "$dir/openvpn.pid" --daemon "$@"
 i=0
 until grep -q "Initialization Sequence Completed" "$dir/openvpn.log" 2>/dev/null; do
   i=$((i + 1))
@@ -31,7 +37,7 @@ until grep -q "Initialization Sequence Completed" "$dir/openvpn.log" 2>/dev/null
   fi
   sleep 0.1
 done
-ELECTRON_RUN_AS_NODE=1 exec "$node" "$socks" 0.0.0.0 ${GUEST_SOCKS_PORT}
+ELECTRON_RUN_AS_NODE=1 exec "$node" "$socks" ${GUEST_IP} ${GUEST_SOCKS_PORT} "$dir/shell.sock" "$pty"
 `;
 
 /** OpenVPN --up hook: writes pushed DNS servers into the namespace's resolv.conf. */
@@ -43,7 +49,27 @@ for s in $servers; do echo "nameserver $s"; done > '${resolvPath}'
 `;
 }
 
-export function unshareArgs(dir: string, config: string, node: string, socks: string): string[] {
+/** openvpn options for "only these networks": the server's default route is ignored. */
+export function routeArgs(routes: string[] = []): string[] {
+  if (!routes.length) return [];
+  const args = ['--pull-filter', 'ignore', 'redirect-gateway'];
+  for (const r of routes) {
+    const [ip, bits = '32'] = r.split('/');
+    const n = Number(bits);
+    const mask = n ? (0xffffffff << (32 - n)) >>> 0 : 0;
+    args.push('--route', ip, [24, 16, 8, 0].map((s) => (mask >>> s) & 255).join('.'));
+  }
+  return args;
+}
+
+export function unshareArgs(
+  dir: string,
+  config: string,
+  node: string,
+  socks: string,
+  pty = '',
+  extra: string[] = [],
+): string[] {
   return [
     '--user',
     '--map-root-user',
@@ -60,6 +86,8 @@ export function unshareArgs(dir: string, config: string, node: string, socks: st
     config,
     node,
     socks,
+    pty,
+    ...extra,
   ];
 }
 
@@ -108,6 +136,8 @@ export interface OpenvpnOptions {
   nodePath: string;
   socksScript: string;
   binDirs?: string[];
+  /** node-pty's directory: terminals inside the VPN. */
+  ptyDir?: string;
 }
 
 /** What this computer lacks for OpenVPN, as an error the app can offer to fix. */
@@ -129,7 +159,14 @@ export function createOpenvpnLauncher(opts: OpenvpnOptions): Launcher {
 
     const ns = runUntilReady(
       'unshare',
-      unshareArgs(dir, profile.configPath, opts.nodePath, opts.socksScript),
+      unshareArgs(
+        dir,
+        profile.configPath,
+        opts.nodePath,
+        opts.socksScript,
+        opts.ptyDir,
+        routeArgs(profile.routes),
+      ),
       /^READY$/m,
       { timeoutMs: 90_000 },
     );
@@ -181,6 +218,7 @@ export function createOpenvpnLauncher(opts: OpenvpnOptions): Launcher {
           cb(code ? new Error(`OpenVPN namespace exited (${code})`) : undefined),
         ),
       stop: cleanup,
+      shellSocket: opts.ptyDir ? join(dir, 'shell.sock') : undefined,
     };
   };
 }

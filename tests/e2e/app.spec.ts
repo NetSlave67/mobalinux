@@ -1068,6 +1068,45 @@ test.describe('VPN', () => {
     await expect(page.locator('.group', { hasText: '·' })).toHaveCount(0);
   });
 
+  test('terminals and browser tabs can open inside a VPN', async () => {
+    await page.click('#add-vpn');
+    await fill({ name: 'wg', kind: 'wireguard', configPath: '/nonexistent/wg.conf' });
+    await page.click('#add-vpn');
+    const dlg = page.locator('dialog[open]');
+    await dlg.locator('[name="kind"]').selectOption('wireguard');
+    await expect(dlg.locator('[name="routes"]')).toBeHidden();
+    await fill({
+      name: 'site',
+      kind: 'openvpn',
+      configPath: '/tmp/site.ovpn',
+      routes: '10.0.0.0/8, 192.168.50.0/24',
+    });
+    await dismissInstallOffer('OpenVPN needs');
+    const row = (name: string) => page.locator('#vpns li', { hasText: name });
+    await row('site').hover();
+    await row('site').getByTitle('Edit').click();
+    await expect(dlg.locator('[name="routes"]')).toHaveValue('10.0.0.0/8 192.168.50.0/24');
+    await dlg.getByRole('button', { name: 'Cancel' }).click();
+
+    // WireGuard here is a proxy, no namespace: a browser tab, but no terminal.
+    await expect(row('wg').getByTitle('Terminal inside this VPN')).toHaveCount(0);
+    await expect(row('wg').getByTitle('Browser through this VPN')).toHaveCount(1);
+    await expect(row('site').getByTitle('Terminal inside this VPN')).toHaveCount(1);
+
+    const menu = page.locator('.menu');
+    await page.click('#new-local');
+    await expect(menu.getByRole('menuitem')).toHaveText([/On this computer/, /Inside site/]);
+    await menu.getByRole('menuitem', { name: /On this computer/ }).click();
+    await expect(page.locator('.tab.active')).toHaveText(/^Local/);
+
+    await page.click('#new-web');
+    await expect(menu.getByRole('menuitem')).toHaveText([/Direct/, /Inside wg/, /Inside site/]);
+    // Through a VPN that can't come up: an error, never a tab that goes direct.
+    await menu.getByRole('menuitem', { name: /Inside wg/ }).click();
+    await expect(page.locator('#toast.error')).toContainText('wireproxy is not installed');
+    await expect(page.locator('.tab')).toHaveCount(1);
+  });
+
   // Fills in and saves the form only: connecting would ask for the real admin password.
   test('an L2TP VPN keeps its password and key in the keyring', async () => {
     const secrets = () =>

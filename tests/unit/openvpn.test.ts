@@ -10,6 +10,7 @@ import {
   createOpenvpnLauncher,
   dnsUpScript,
   hostfwdRequest,
+  routeArgs,
   unshareArgs,
 } from '../../src/main/vpn/openvpn';
 
@@ -31,7 +32,15 @@ describe('unshareArgs', () => {
     ]) {
       expect(args).toContain(flag);
     }
-    expect(args.slice(-4)).toEqual(['/d', '/c.ovpn', '/node', '/socks.cjs']);
+    expect(args.slice(-5)).toEqual(['/d', '/c.ovpn', '/node', '/socks.cjs', '']);
+  });
+
+  it('passes node-pty and extra openvpn options after the paths', () => {
+    const args = unshareArgs('/d', '/c.ovpn', '/n', '/s', '/pty', ['--route', '10.0.0.0']);
+    expect(args.slice(-7)).toEqual(['/d', '/c.ovpn', '/n', '/s', '/pty', '--route', '10.0.0.0']);
+    expect(INNER_SCRIPT).toContain('--daemon "$@"');
+    // The relay listens on slirp's side, not on the VPN's.
+    expect(INNER_SCRIPT).toContain(`"$socks" ${GUEST_IP} ${GUEST_SOCKS_PORT} "$dir/shell.sock"`);
   });
 
   it('passes paths as positional args, never interpolated into the script', () => {
@@ -42,6 +51,21 @@ describe('unshareArgs', () => {
 
   it('is valid POSIX shell', () => {
     execFileSync('sh', ['-n', '-c', INNER_SCRIPT]);
+  });
+});
+
+describe('routeArgs', () => {
+  it('turns networks into --route options and ignores the server default route', () => {
+    expect(routeArgs()).toEqual([]);
+    expect(routeArgs(['10.0.0.0/8', '192.168.50.0/24', '203.0.113.7', '0.0.0.0/0'])).toEqual([
+      '--pull-filter',
+      'ignore',
+      'redirect-gateway',
+      ...['--route', '10.0.0.0', '255.0.0.0'],
+      ...['--route', '192.168.50.0', '255.255.255.0'],
+      ...['--route', '203.0.113.7', '255.255.255.255'],
+      ...['--route', '0.0.0.0', '0.0.0.0'],
+    ]);
   });
 });
 

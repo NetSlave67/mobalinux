@@ -97,10 +97,11 @@ export interface MobaApi {
     tabId?: string,
   ): Promise<string>;
   /** A shell on this computer; shares the terminal calls below. */
-  localOpen(cols: number, rows: number, tabId?: string): Promise<string>;
+  /** vpnId: a shell inside that VPN's network. */
+  localOpen(cols: number, rows: number, tabId?: string, vpnId?: string): Promise<string>;
 
   /** A browser tab that isn't a saved session. */
-  webBlank(): Promise<{ partition: string; url: string }>;
+  webBlank(vpnId?: string): Promise<{ partition: string; url: string }>;
   clipboardRead(): Promise<string>;
   /** An app shortcut pressed while a web page had the focus. */
   onShortcut(cb: (name: 'terminal' | 'browser') => void): void;

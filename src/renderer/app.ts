@@ -298,6 +298,12 @@ function editVpn(id?: string): void {
         type: 'password',
         when: { kind: ['l2tp'], security: ['ipsec'] },
       },
+      {
+        name: 'routes',
+        label: 'Through the VPN: only these networks (empty: all traffic)',
+        placeholder: '10.0.0.0/8 192.168.50.0/24',
+        when: { kind: ['l2tp', 'openvpn'] },
+      },
     ],
     {
       name: v?.name ?? '',
@@ -306,9 +312,11 @@ function editVpn(id?: string): void {
       server: v?.server ?? '',
       security: v && v.kind === 'l2tp' && !v.ipsec ? 'none' : 'ipsec',
       username: v?.username ?? '',
+      routes: v?.routes?.join(' ') ?? '',
     },
     async (x) => {
       const kind = x.kind as VpnProfile['kind'];
+      const routes = (x.routes ?? '').split(/[\s,]+/).filter(Boolean);
       // Offer to install what it needs now, rather than when it first connects.
       const offer = async (saved: VpnProfile): Promise<void> => {
         const missing = await moba.vpnCheck(saved.id);
@@ -316,7 +324,7 @@ function editVpn(id?: string): void {
       };
       if (kind !== 'l2tp') {
         await offer(
-          await moba.saveVpn({ id: v?.id, name: x.name, kind, configPath: x.configPath }),
+          await moba.saveVpn({ id: v?.id, name: x.name, kind, configPath: x.configPath, routes }),
         );
         return;
       }
@@ -329,6 +337,7 @@ function editVpn(id?: string): void {
           server: x.server,
           username: x.username,
           ipsec: x.security === 'ipsec',
+          routes,
         },
         { password: secret(x.password), psk: secret(x.psk) },
       );
@@ -630,6 +639,16 @@ function renderVpns(): void {
         h('span', { className: 'name', textContent: v.name }),
         h('span', { className: 'tag', textContent: VPN_TAGS[v.kind] }),
         actions(
+          ...(v.kind === 'wireguard'
+            ? []
+            : [
+                [
+                  'terminal',
+                  'Terminal inside this VPN',
+                  () => void openLocalTerminal(v),
+                ] satisfies [IconName, string, () => void],
+              ]),
+          ['web', 'Browser through this VPN', () => void guard(() => openBlankBrowser(v))],
           ['edit', 'Edit', () => editVpn(v.id)],
           ['trash', 'Delete', () => confirmDelete(`VPN ${v.name}`, () => moba.deleteVpn(v.id))],
         ),
@@ -734,14 +753,17 @@ moba.onSshStats((id, stats) => statsBars.get(id)?.update(stats));
 
 let localCount = 0;
 
-/** A terminal on this computer, no saved session needed. */
-function openLocalTerminal(): Promise<void> {
-  localCount++;
-  return openTerminal('local');
+/** A terminal on this computer, or inside a VPN's network; no saved session needed. */
+function openLocalTerminal(vpn?: VpnProfile): Promise<void> {
+  if (!vpn) localCount++;
+  return openTerminal('local', vpn);
 }
 
+/** Terminal tabs per VPN, for their titles. */
+const vpnTerminals = new Map<string, number>();
+
 /** SSH, Telnet or local terminal tab. SSH tabs also get the file panel. */
-async function openTerminal(s: Session | 'local'): Promise<void> {
+async function openTerminal(s: Session | 'local', vpn?: VpnProfile): Promise<void> {
   const local = s === 'local';
   const ssh = !local && s.protocol === 'ssh';
   const term = new Terminal({ cursorBlink: true });
@@ -755,7 +777,11 @@ async function openTerminal(s: Session | 'local'): Promise<void> {
     if (container.offsetParent) fit.fit();
   });
   const files = ssh ? createFilePanel(`${s.username ? `${s.username}@` : ''}${s.host}`) : undefined;
-  const title = local ? (localCount > 1 ? `Local ${localCount}` : 'Local') : s.name;
+  const count = vpn ? (vpnTerminals.get(vpn.id) ?? 0) + 1 : localCount;
+  if (vpn) vpnTerminals.set(vpn.id, count);
+  const title = !local
+    ? s.name
+    : `${vpn ? `Local · ${vpn.name}` : 'Local'}${count > 1 ? ` ${count}` : ''}`;
   const refit = (): void => void requestAnimationFrame(() => container.offsetParent && fit.fit());
   if (files) files.onLayout = refit;
   const stallNote = h('div', {
@@ -808,6 +834,7 @@ async function openTerminal(s: Session | 'local'): Promise<void> {
 
   const start = async (): Promise<void> => {
     state = 'connecting';
+    if (vpn) term.write(`\x1b[2mOpening a shell inside ${vpn.name}…\x1b[0m\r\n`);
     if (!local) {
       const port = s.port ?? DEFAULT_PORTS[s.protocol];
       const who = `${s.username ? `${s.username}@` : ''}${s.host}:${port}`;
@@ -815,7 +842,7 @@ async function openTerminal(s: Session | 'local'): Promise<void> {
     }
     try {
       const id = local
-        ? await moba.localOpen(term.cols, term.rows, tabId)
+        ? await moba.localOpen(term.cols, term.rows, tabId, vpn?.id)
         : ssh
           ? await connectSsh(s, term, tabId)
           : await moba.telnetOpen(s.id, term.cols, term.rows, tabId);
@@ -851,15 +878,16 @@ async function openWeb(s: Session): Promise<void> {
   openBrowser(s.name, await moba.webOpen(s.id));
 }
 
-/** A browser tab with nothing loaded: type an address or a search. Goes direct (no VPN). */
-async function openBlankBrowser(): Promise<void> {
-  openBrowser(undefined, await moba.webBlank());
+/** A browser tab with nothing loaded: type an address or a search. Direct, or through a VPN. */
+async function openBlankBrowser(vpn?: VpnProfile): Promise<void> {
+  openBrowser(undefined, await moba.webBlank(vpn?.id), vpn?.name);
 }
 
 /** title: a saved session's name; without one the tab follows the page title. */
 function openBrowser(
   title: string | undefined,
   { partition, url }: { partition: string; url: string },
+  via?: string,
 ): void {
   const view = document.createElement('webview');
   view.setAttribute('partition', partition);
@@ -880,7 +908,9 @@ function openBrowser(
   view.addEventListener('did-navigate', (e) => (address.value = shown(e.url)));
   view.addEventListener('did-navigate-in-page', (e) => (address.value = shown(e.url)));
   if (!title) {
-    view.addEventListener('page-title-updated', (e) => setTabTitle(tab, e.title || 'Browser'));
+    view.addEventListener('page-title-updated', (e) =>
+      setTabTitle(tab, `${e.title || 'Browser'}${via ? ` · ${via}` : ''}`),
+    );
   }
   const problem = h('div', { className: 'web-error', hidden: true });
   view.addEventListener('did-start-loading', () => (problem.hidden = true));
@@ -895,6 +925,9 @@ function openBrowser(
     btn('forward', 'Forward', () => view.canGoForward() && view.goForward()),
     btn('reload', 'Reload', () => view.reload()),
     address,
+    ...(via
+      ? [h('span', { className: 'tag', textContent: via, title: `Through the VPN ${via}` })]
+      : []),
   );
   const wrap = h(
     'div',
@@ -904,7 +937,7 @@ function openBrowser(
   );
   wrap.style.position = 'static';
   wrap.style.flex = '1';
-  const tab = addTab(title ?? 'Browser', wrap, {
+  const tab = addTab(title ?? `Browser${via ? ` · ${via}` : ''}`, wrap, {
     onShow: () => !title && !address.value && requestAnimationFrame(() => address.focus()),
   });
 }
@@ -974,8 +1007,38 @@ $('#new-local').replaceChildren(icon('terminal', 16));
 labelled($('#empty-local'), 'terminal', 'Open a local terminal', 14);
 labelled($('#empty-web'), 'web', 'Open a browser', 14);
 $('#new-web').replaceChildren(icon('web', 16));
-$('#new-web').onclick = $('#empty-web').onclick = () => void guard(openBlankBrowser);
-$('#new-local').onclick = $('#empty-local').onclick = () => void openLocalTerminal();
+/** With VPNs saved, the terminal and browser buttons ask where: here, or inside a VPN. */
+function openWhere(
+  button: HTMLElement,
+  here: string,
+  vpns: VpnProfile[],
+  open: (vpn?: VpnProfile) => Promise<void>,
+): void {
+  if (!vpns.length) return void guard(() => open());
+  const r = button.getBoundingClientRect();
+  showMenu(r.left, r.bottom + 4, [
+    { label: here, action: () => void guard(() => open()) },
+    'separator',
+    ...vpns.map((v) => ({
+      label: `Inside ${v.name}`,
+      hint: vpnState.get(v.id)?.state === 'up' ? 'up' : VPN_TAGS[v.kind],
+      action: () => void guard(() => open(v)),
+    })),
+  ]);
+}
+for (const id of ['#new-web', '#empty-web']) {
+  $(id).onclick = () =>
+    openWhere($(id), 'Direct (this computer)', config.vpns, (v) => openBlankBrowser(v));
+}
+for (const id of ['#new-local', '#empty-local']) {
+  $(id).onclick = () =>
+    openWhere(
+      $(id),
+      'On this computer',
+      config.vpns.filter((v) => v.kind !== 'wireguard'),
+      (v) => openLocalTerminal(v),
+    );
+}
 // Ctrl+Shift+T (local terminal) and Ctrl+Shift+B (browser) work from anywhere, even in a terminal.
 addEventListener(
   'keydown',

@@ -78,4 +78,12 @@ describe('validateVpn', () => {
     expect(() => validateVpn({ ...ok, username: '' })).toThrow(/sername/);
     expect(() => validateVpn({ ...ok, username: 'a\nb' })).toThrow(/sername/);
   });
+
+  it('accepts only IPv4 networks as routes', () => {
+    const ok = { name: 'office', kind: 'openvpn' as const, configPath: '/o.ovpn' };
+    expect(() => validateVpn({ ...ok, routes: ['10.0.0.0/8', '192.168.1.10'] })).not.toThrow();
+    for (const bad of ['10.0.0.0/33', '256.1.1.1', '10.0.0', 'a; rm -rf ~', '10.0.0.0/8 x']) {
+      expect(() => validateVpn({ ...ok, routes: [bad] })).toThrow(/network/);
+    }
+  });
 });

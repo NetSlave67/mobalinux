@@ -44,4 +44,13 @@ export function validateVpn(v: Partial<VpnProfile>): void {
     if (!v.username?.trim()) fail('L2TP username is required');
     if (/[\n\r]/.test(v.username)) fail('Username must be one line');
   } else if (!v.configPath?.startsWith('/')) fail('VPN config must be an absolute path');
+  for (const r of v.routes ?? []) {
+    if (!isCidr(r)) fail(`"${r}" is not a network such as 10.0.0.0/8 or 192.168.1.10`);
+  }
+}
+
+/** An IPv4 address or network: 10.1.2.3, 10.0.0.0/8. */
+export function isCidr(text: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(text);
+  return !!m && m.slice(1, 5).every((n) => Number(n) <= 255) && Number(m[5] ?? 32) <= 32;
 }

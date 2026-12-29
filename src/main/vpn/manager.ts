@@ -6,6 +6,8 @@ export interface Tunnel {
   /** Exits early if the tunnel dies on its own. */
   onExit(cb: (err?: Error) => void): void;
   stop(): Promise<void>;
+  /** Where to ask for a terminal inside the tunnel (see ns-shell), if it has one. */
+  shellSocket?: string;
 }
 
 /** Starts a tunnel that exposes a SOCKS5 proxy on 127.0.0.1:port. */
@@ -68,6 +70,11 @@ export class VpnManager extends EventEmitter<{ status: [VpnStatus] }> {
       }
     })();
     return next.pending;
+  }
+
+  /** The terminal socket of a tunnel that is up. */
+  shellSocket(id: string): string | undefined {
+    return this.entries.get(id)?.tunnel?.shellSocket;
   }
 
   async down(id: string): Promise<void> {
