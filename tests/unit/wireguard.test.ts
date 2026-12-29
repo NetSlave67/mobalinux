@@ -42,6 +42,11 @@ beforeAll(() => {
   bin = mkdtempSync(join(tmpdir(), 'moba-bin-'));
   writeFileSync(join(bin, 'wireproxy'), FAKE);
   chmodSync(join(bin, 'wireproxy'), 0o755);
+  // The kernel path's tools "exist", whatever this machine has: the kernel is what's missing.
+  for (const t of ['unshare', 'ip', 'slirp4netns', 'wg']) {
+    writeFileSync(join(bin, t), '#!/bin/sh\nexit 1\n');
+    chmodSync(join(bin, t), 0o755);
+  }
   profile.configPath = join(bin, 'site.conf');
   writeFileSync(profile.configPath, '[Interface]\nPrivateKey = x\n');
 });
